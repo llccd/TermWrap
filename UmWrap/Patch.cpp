@@ -3,6 +3,48 @@
 constexpr const WCHAR AllowPnp[] = L"TerminalServices-DeviceRedirection-Licenses-PnpRedirectionAllowed";
 constexpr const WCHAR AllowCamera[] = L"TerminalServices-DeviceRedirection-Licenses-CameraRedirectionAllowed";
 
+#ifndef _WIN64
+// 32-bit umrdp.dll (Windows 10 1809 and later). The policy name goes into ecx and the query takes
+// nothing on the stack, so the call can be replaced the same way as on x64:
+//
+//   mov  ecx, offset <name>
+//   call <query>                 ->  mov eax, 1
+//   test eax, eax
+static bool allowPolicy(size_t base, PIMAGE_SECTION_HEADER text, size_t name, const char* notFound)
+{
+	if (name != (size_t)-1 && text->SizeOfRawData >= 12) {
+		BYTE ref[5] = { 0xB9 };
+		DWORD addr = (DWORD)(base + name);
+		memcpy(ref + 1, &addr, 4);
+
+		auto p = (BYTE*)(base + text->VirtualAddress);
+		auto end = p + text->SizeOfRawData - 12;
+		for (; p <= end; p++)
+			if (!memcmp(p, ref, 5) && p[5] == 0xE8 && p[10] == 0x85 && p[11] == 0xC0)
+				// mov eax, 1
+				return writeChecked(p + 5, "\xB8\x01\x00\x00\x00", 5);
+	}
+	OutputDebugStringA(notFound);
+	return false;
+}
+
+void patch(HMODULE hMod)
+{
+	auto base = (size_t)hMod;
+	auto pDos = (PIMAGE_DOS_HEADER)base;
+	auto pNT = (PIMAGE_NT_HEADERS)(base + pDos->e_lfanew);
+	auto text = findSection(pNT, ".text");
+	auto rdata = findSection(pNT, ".rdata");
+	if (!text) {
+		OutputDebugStringA(".text section not found, nothing patched\n");
+		return;
+	}
+	if (!rdata) rdata = text;
+
+	allowPolicy(base, text, pattenMatch(base, rdata, AllowPnp, sizeof(AllowPnp)), "PnpRedirection patch not found\n");
+	allowPolicy(base, text, pattenMatch(base, rdata, AllowCamera, sizeof(AllowCamera)), "CameraRedirection patch not found\n");
+}
+#else
 static bool searchPatch(ZydisDecoder* decoder, DWORD64 base, PRUNTIME_FUNCTION func, DWORD64 target)
 {
 	if (target == -1) return false;
@@ -128,3 +170,4 @@ void patch(HMODULE hMod)
 	}
 	OutputDebugStringA("Found nothing to patch\n");
 }
+#endif
