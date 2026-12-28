@@ -1,4 +1,5 @@
 #include "../TermWrap/Utils.cpp"
+#include "../TermWrap/Plan.h"
 #include "aarch64_ic.h"
 
 constexpr const char Query[] = "CDefPolicy::Query";
@@ -99,10 +100,10 @@ static size_t funcAddrARM64(size_t RVA, size_t base) {
 }
 
 static void LocalOnlyPatchARM64(size_t RVA, size_t base, size_t target) {
+	planBegin(PATCH_LOCAL_ONLY);
 	size_t length = 256;
 	auto IP = RVA + base;
 	target += base;
-	SIZE_T written = 0;
 
 	while (length >= 12) {
 		auto ic = *((uint32_t*)IP);
@@ -119,7 +120,7 @@ static void LocalOnlyPatchARM64(size_t RVA, size_t base, size_t target) {
 				ic = *((uint32_t*)IP);
 				if (is_arm64_cbz(ic) && IP + get_imm19(ic) == target) {
 					ic = (get_imm19(ic) >> 2 & 0x3FFFFFF) | 0x14000000;
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, &ic, 4, &written);
+					planWrite((void*)IP, &ic, 4);
 					return;
 				}
 			} while (length >= 4);
@@ -128,14 +129,14 @@ static void LocalOnlyPatchARM64(size_t RVA, size_t base, size_t target) {
 		IP += 4;
 		length -= 4;
 	}
-	OutputDebugStringA("ERROR: LocalOnlyPatch pattern not found");
+	planMiss(MISS_CODE_SHAPE, "LocalOnlyPatch not found\n");
 }
 
 static void DefPolicyPatchARM64(size_t RVA, size_t base) {
+	planBegin(PATCH_DEF_POLICY);
 	size_t length = 128;
 	auto IP = RVA + base;
 	uint32_t reg1, reg2, rt;
-	SIZE_T written = 0;
 
 	while (length >= 4) {
 		auto ic = *((uint32_t*)IP);
@@ -166,20 +167,20 @@ static void DefPolicyPatchARM64(size_t RVA, size_t base) {
 				break;
 			patchData[0] |= reg1;
 			patchData[1] |= reg1 | reg2 << 5;
-			WriteProcessMemory(GetCurrentProcess(), (void*)IP, patchData, 16, &written);
+			planWrite((void*)IP, patchData, 16);
 			return;
 		}
 	out:
 		IP += 4;
 		length -= 4;
 	}
-	OutputDebugStringA("ERROR: DefPolicyPatch pattern not found");
+	planMiss(MISS_CODE_SHAPE, "DefPolicyPatch not found\n");
 }
 
 static int SingleUserPatchARM64(size_t RVA, size_t base, size_t target, size_t target2) {
+	planBegin(PATCH_SINGLE_USER);
 	size_t length = 256;
 	auto IP = RVA + base;
-	SIZE_T written = 0;
 
 	while (length >= 4) {
 		auto ic = *((uint32_t*)IP);
@@ -191,7 +192,7 @@ static int SingleUserPatchARM64(size_t RVA, size_t base, size_t target, size_t t
 				ic = *((uint32_t*)IP);
 				if (is_arm64_bl(ic) && funcAddrARM64(IP + get_imm26(ic) - base, base) == target2) {
 					//MOV W0, #1
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x20\x00\x80\x52", 4, &written);
+					planWrite((void*)IP, "\x20\x00\x80\x52", 4);
 					return 1;
 				}
 				else if (is_arm64_adrp(ic)) {
@@ -214,7 +215,7 @@ static int SingleUserPatchARM64(size_t RVA, size_t base, size_t target, size_t t
 							ic = *((uint32_t*)IP);
 							if (is_arm64_blr(ic) && rd != get_rn(ic)) {
 								//MOV W0, #1
-								WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x20\x00\x80\x52", 4, &written);
+								planWrite((void*)IP, "\x20\x00\x80\x52", 4);
 								return 1;
 							}
 						}
@@ -232,15 +233,20 @@ static int SingleUserPatchARM64(size_t RVA, size_t base, size_t target, size_t t
 	return 0;
 }
 
-void patch(HMODULE hMod)
+// The search. It only reads termsrv.dll: changes are queued with planWrite(), misses recorded with planMiss().
+static void findPatches(HMODULE hMod)
 {
+	// The ARM64 search has no NonRDP and no PropertyDevice patch
+	planUnsupported(PATCH_NON_RDP);
+	planUnsupported(PATCH_PROPERTY_DEVICE);
+
 	auto base = (size_t)hMod;
 	auto pDos = (PIMAGE_DOS_HEADER)base;
 	auto pNT = (PIMAGE_NT_HEADERS)(base + pDos->e_lfanew);
 	auto text = findSection(pNT, ".text");
 	auto rdata = findSection(pNT, ".rdata");
 	if (!text) {
-		OutputDebugStringA(".text section not found, nothing patched\n");
+		planMissAll(MISS_IMAGE, ".text section not found, nothing patched\n");
 		return;
 	}
 	if (!rdata) rdata = text;
@@ -259,7 +265,10 @@ void patch(HMODULE hMod)
 	auto pImportDescriptor = (PIMAGE_IMPORT_DESCRIPTOR)(base + pImportDirectory->VirtualAddress);
 	auto pImportImage = findImportImage(pImportDescriptor, base, "api-ms-win-crt-string-l1-1-0.dll");
 	if (!pImportImage) pImportImage = findImportImage(pImportDescriptor, base, "msvcrt.dll");
-	if (!pImportImage) return;
+	if (!pImportImage) {
+		planMissAll(MISS_IMAGE, "CRT string import (memset) not found, nothing patched\n");
+		return;
+	}
 	auto memset_addr = findImportFunction(pImportImage, base, "memset");
 
 	size_t VerifyVersion_addr = -1;
@@ -274,7 +283,10 @@ void patch(HMODULE hMod)
 	auto pExceptionDirectory = pNT->OptionalHeader.DataDirectory + IMAGE_DIRECTORY_ENTRY_EXCEPTION;
 	auto FunctionTable = (PRUNTIME_FUNCTION)(base + pExceptionDirectory->VirtualAddress);
 	auto FunctionTableSize = pExceptionDirectory->Size / (DWORD)sizeof(RUNTIME_FUNCTION);
-	if (!FunctionTableSize) return;
+	if (!FunctionTableSize) {
+		planMissAll(MISS_IMAGE, "Exception directory not found, nothing patched\n");
+		return;
+	}
 
 	for (DWORD i = 0; i < FunctionTableSize; i++) {
 		if (!CDefPolicy_Query_addr && searchXrefARM64(base, FunctionTable + i, CDefPolicy_Query))
@@ -300,6 +312,7 @@ void patch(HMODULE hMod)
 			IsSingleSessionPerUser_addr && IsLicenseTypeLocalOnly_addr && CSLQuery_Initialize_addr) break;
 	}
 
+	planBegin(PATCH_SINGLE_USER);
 	if (memset_addr)
 	{
 		bool patched = false;
@@ -308,29 +321,35 @@ void patch(HMODULE hMod)
 		if (IsSingleSessionPerUser_addr && SingleUserPatchARM64(IsSingleSessionPerUser_addr, base, memset_addr, VerifyVersion_addr))
 			patched = true;
 		if (!patched)
-			OutputDebugStringA("SingleUserPatch not found\n");
+			planMiss(IsSingleSessionPerUserEnabled_addr || IsSingleSessionPerUser_addr ? MISS_CODE_SHAPE :
+				whyNoFunction(IsSingleSessionPerUserEnabled & IsSingleSessionPerUser), "SingleUserPatch not found\n");
 	}
+	else planMiss(MISS_IMAGE, "memset import not found\n");
 
+	planBegin(PATCH_DEF_POLICY);
 	if (CDefPolicy_Query_addr)
 		DefPolicyPatchARM64(CDefPolicy_Query_addr, base);
-	else OutputDebugStringA("CDefPolicy_Query not found\n");
+	else planMiss(whyNoFunction(CDefPolicy_Query), "CDefPolicy_Query not found\n");
 
+	planBegin(PATCH_SL_POLICY);
 	if (!CSLQuery_Initialize_addr) {
-		OutputDebugStringA("CSLQuery_Initialize not found\n");
+		planMiss(whyNoFunction(bRemoteConnAllowed), "CSLQuery_Initialize not found\n");
 		return;
 	}
 
 	size_t IP = base + CSLQuery_Initialize_addr;
 	size_t length = CSLQuery_Initialize_len;
 
+	planBegin(PATCH_LOCAL_ONLY);
 	if (GetInstanceOfTSLicense_addr)
 	{
 		if (IsLicenseTypeLocalOnly_addr)
 			LocalOnlyPatchARM64(GetInstanceOfTSLicense_addr, base, IsLicenseTypeLocalOnly_addr);
-		else OutputDebugStringA("IsLicenseTypeLocalOnly not found\n");
+		else planMiss(whyNoFunction(IsLicenseTypeLocalOnly), "IsLicenseTypeLocalOnly not found\n");
 	}
-	else OutputDebugStringA("GetInstanceOfTSLicense not found\n");
+	else planMiss(whyNoFunction(GetInstanceOfTSLicense), "GetInstanceOfTSLicense not found\n");
 
+	planBegin(PATCH_SL_POLICY);
 	auto bFUSEnabled = pattenMatch(base, rdata, AllowMultipleSessions, sizeof(AllowMultipleSessions));
 	auto bAppServerAllowed = pattenMatch(base, rdata, AllowAppServer, sizeof(AllowAppServer));
 	auto bMultimonAllowed = pattenMatch(base, rdata, AllowMultimon, sizeof(AllowMultimon));
@@ -353,7 +372,7 @@ void patch(HMODULE hMod)
 				if (is_arm64_str32_unsigned(ic) && rd == get_rn(ic) && rt == get_rt_rd(ic)) {
 					found = true;
 					target += get_imm12(ic) >> 8;
-					*(DWORD*)(target + base) = 1;
+					planWrite((void*)(target + base), "\x01\x00\x00\x00", 4);
 				}
 			}
 			else if (is_arm64_add64(ic) && !get_shift(ic) && rd == get_rn(ic)) {
@@ -375,6 +394,6 @@ void patch(HMODULE hMod)
 		length -= 4;
 	}
 
-	if (bInitialized_addr) *(DWORD*)bInitialized_addr = 1;
-	else OutputDebugStringA("bInitialized not found\n");
+	if (bInitialized_addr) planWrite((void*)bInitialized_addr, "\x01\x00\x00\x00", 4);
+	else planMiss(MISS_CODE_SHAPE, "bInitialized not found\n");
 }

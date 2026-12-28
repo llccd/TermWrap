@@ -19,7 +19,8 @@ enum PatchStatus {
 	PATCH_NOT_FOUND,        // nothing was changed for this patch; see reason
 	PATCH_APPLIED,          // every queued change was written and read back
 	PATCH_WRITE_FAILED,     // found, but a write or its read-back failed
-	PATCH_SKIPPED           // turned off by a setting (fDisablePNPRedir)
+	PATCH_SKIPPED,          // turned off by a setting (fDisablePNPRedir)
+	PATCH_UNSUPPORTED       // this architecture's search does not have the patch (ARM64: NonRDP, PropertyDevice)
 };
 
 enum MissReason {
@@ -53,8 +54,8 @@ inline const char* patchName(PatchId id) {
 }
 
 inline const char* patchStatusName(PatchStatus s) {
-	static const char* const names[] = { "not found", "applied", "write failed", "skipped by setting" };
-	return s <= PATCH_SKIPPED ? names[s] : "?";
+	static const char* const names[] = { "not found", "applied", "write failed", "skipped by setting", "not available on this architecture" };
+	return s <= PATCH_UNSUPPORTED ? names[s] : "?";
 }
 
 inline const char* missReasonName(MissReason r) {

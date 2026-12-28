@@ -86,6 +86,7 @@
   <ItemGroup>
     <ClCompile Include="..\TermWrap\DllMain.cpp" />
     <ClCompile Include="PatchARM64.cpp" />
+    <ClCompile Include="..\TermWrap\Report.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="..\TermWrap\version.rc" />

@@ -1,7 +1,8 @@
 // Writes what patch() did to the Windows Application event log, once per service start.
 //
 // Event IDs (source "TermWrap"):
-//   1  Information  every patch was applied (or turned off by a setting)
+//   1  Information  every patch was applied (or turned off by a setting, or not available on
+//                   this architecture)
 //   2  Warning      at least one patch was not found or could not be written
 //   3  Warning      the search raised an exception; termsrv.dll was left unpatched
 //
@@ -92,7 +93,7 @@ void logPatchReport()
 
 	int problems = 0;
 	for (int i = 0; i < PATCH_COUNT; i++)
-		if (report->patch[i].status != PATCH_APPLIED && report->patch[i].status != PATCH_SKIPPED) problems++;
+		if (report->patch[i].status == PATCH_NOT_FOUND || report->patch[i].status == PATCH_WRITE_FAILED) problems++;
 
 	add(&t, "termsrv.dll ");
 	WORD v[4];
