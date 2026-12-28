@@ -14,6 +14,9 @@
 
     msbuild zydis\msvc\zydis\Zydis.vcxproj /p:Configuration="Release MT" /p:Platform=x64 /p:OutDir=..\bin\ReleaseX64MT\
     msbuild zydis\msvc\zydis\Zydis.vcxproj /p:Configuration="Release MT" /p:Platform=Win32 /p:OutDir=..\bin\ReleaseX86MT\
+
+  The ARM64 projects take the same switch (output in ARM64\ReleaseStatic\, and ARM64EC\ReleaseStatic\
+  for EndpWrap). They need no Zydis.
 -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
@@ -23,6 +26,9 @@
     <OutDir Condition="'$(Platform)'=='Win32'">$(SolutionDir)ReleaseStatic\</OutDir>
     <IntDir Condition="'$(Platform)'=='x64'">x64\ReleaseStatic\</IntDir>
     <IntDir Condition="'$(Platform)'=='Win32'">ReleaseStatic\</IntDir>
+    <!-- The ARM64 projects do not use Zydis: for them this only links the C runtime in -->
+    <OutDir Condition="'$(Platform)'=='ARM64' or '$(Platform)'=='ARM64EC'">$(SolutionDir)$(Platform)\ReleaseStatic\</OutDir>
+    <IntDir Condition="'$(Platform)'=='ARM64' or '$(Platform)'=='ARM64EC'">$(Platform)\ReleaseStatic\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -30,7 +36,7 @@
       <PreprocessorDefinitions>ZYDIS_STATIC_BUILD;ZYCORE_STATIC_BUILD;TERMWRAP_STATIC_CRT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(ZydisStaticDir)Zydis.lib;$(CoreLibraryDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(ZydisStaticDir)'!=''">$(ZydisStaticDir)Zydis.lib;$(CoreLibraryDependencies)</AdditionalDependencies>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
       <EntryPointSymbol></EntryPointSymbol>
     </Link>
