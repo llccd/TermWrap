@@ -62,8 +62,7 @@ void patch(HMODULE hMod)
 					else goto nxt;
 
 					if (target == AudioCaptureAllowed) {
-						SIZE_T written = 0;
-						WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x01\x00\x00\x00\xC3", 6, &written);
+						writeChecked((void*)IP, "\xB8\x01\x00\x00\x00\xC3", 6);
 						min_heap_free(&jmpAddr);
 						range_clear(visited);
 						return;
@@ -111,11 +110,10 @@ fin:
 
 	for (DWORD i = 0; i < FunctionTableSize; i++) {
 		if (searchXref(&decoder, base, FunctionTable + i, AudioCaptureAllowed)) {
-			size_t written = 0;
 			DWORD64 IsAudioCaptureEnabled_addr = backtrace(base, FunctionTable + i)->BeginAddress;
 			// mov eax, 1
 			// retn
-			WriteProcessMemory(GetCurrentProcess(), (void*)(base + IsAudioCaptureEnabled_addr), "\xB8\x01\x00\x00\x00\xC3", 6, &written);
+			writeChecked((void*)(base + IsAudioCaptureEnabled_addr), "\xB8\x01\x00\x00\x00\xC3", 6);
 			return;
 		}
 	}

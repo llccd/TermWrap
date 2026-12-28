@@ -25,9 +25,8 @@ static bool searchPatch(ZydisDecoder* decoder, DWORD64 base, PRUNTIME_FUNCTION f
 			length = 16;
 			while (ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder, (ZydisDecoderContext*)0, (void*)IP, length, &instruction))) {
 				if (instruction.mnemonic == ZYDIS_MNEMONIC_CALL && instruction.length == 5) {
-					size_t written = 0;
 					// mov eax, 1
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x01\x00\x00\x00", 5, &written);
+					writeChecked((void*)IP, "\xB8\x01\x00\x00\x00", 5);
 					return true;
 				}
 				IP += instruction.length;
@@ -93,12 +92,11 @@ void patch(HMODULE hMod)
 				operands[1].mem.disp.value + IP == PnpRedirectionAllowed + base &&
 				operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
 			{
-				size_t written = 0;
 				if (length > 0x1000 && CameraRedirectionAllowed == -1 && !legacy) {
 					// xor eax, eax
 					// inc eax
 					// retn
-					WriteProcessMemory(GetCurrentProcess(), (void*)(base + backtrace(base, FunctionTable + i)->BeginAddress), "\x31\xC0\xFF\xC0\xC3", 5, &written);
+					writeChecked((void*)(base + backtrace(base, FunctionTable + i)->BeginAddress), "\x31\xC0\xFF\xC0\xC3", 5);
 					return;
 				}
 				length = 16;
@@ -106,7 +104,7 @@ void patch(HMODULE hMod)
 					if (instruction.mnemonic == ZYDIS_MNEMONIC_CALL && instruction.length == 5) {
 						if (!legacy) {
 							// mov eax, 1
-							WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x01\x00\x00\x00", 5, &written);
+							writeChecked((void*)IP, "\xB8\x01\x00\x00\x00", 5);
 							if (!searchPatch(&decoder, base, FunctionTable + i, CameraRedirectionAllowed))
 								OutputDebugStringA("CameraRedirection patch not found\n");
 							return;
@@ -116,7 +114,7 @@ void patch(HMODULE hMod)
 								instruction.mnemonic != ZYDIS_MNEMONIC_TEST || instruction.length != 2) continue;
 							// or dword ptr [rsp+0x40], 1
 							// xor eax, eax
-							WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x83\x4C\x24\x40\x01\x31\xC0", 7, &written);
+							writeChecked((void*)IP, "\x83\x4C\x24\x40\x01\x31\xC0", 7);
 							return;
 						}
 					}

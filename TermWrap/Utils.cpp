@@ -234,6 +234,18 @@ static DWORD readSetting(LPCSTR name, DWORD val) {
 	return val;
 }
 
+// Write a change and read it back. Returns false, with a debug message, when it did not take.
+// (TermWrap's own patch() queues its changes and checks them in applyPlan(); UmWrap and EndpWrap
+// make only one or two changes and use this directly.)
+static bool writeChecked(void* addr, const void* bytes, size_t len)
+{
+	SIZE_T done = 0;
+	if (WriteProcessMemory(GetCurrentProcess(), addr, bytes, len, &done) && done == len && !memcmp(addr, bytes, len))
+		return true;
+	OutputDebugStringA("A change could not be written\n");
+	return false;
+}
+
 static PIMAGE_SECTION_HEADER findSection(PIMAGE_NT_HEADERS pNT, const char* str)
 {
 	auto pSection = IMAGE_FIRST_SECTION(pNT);
