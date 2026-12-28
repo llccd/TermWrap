@@ -158,7 +158,8 @@ static void min_heap_free(min_heap *h) {
 }
 #endif
 
-#ifdef _AMD64_
+// ARM64EC code is compiled as x64 (_AMD64_ is defined) but searches ARM64 instructions: no Zydis there
+#if defined(_AMD64_) && !defined(_M_ARM64EC)
 #include <Zydis/Zydis.h>
 #define REG_IP ZYDIS_REGISTER_RIP
 
