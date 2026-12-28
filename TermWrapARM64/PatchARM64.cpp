@@ -6,6 +6,8 @@ constexpr const char Query[] = "CDefPolicy::Query";
 constexpr const char LocalOnly[] = "CSLQuery::IsTerminalTypeLocalOnly";
 constexpr const char SingleSessionEnabled[] = "CSessionArbitrationHelper::IsSingleSessionPerUserEnabled";
 constexpr const char InstanceOfLicense[] = "CEnforcementCore::GetInstanceOfTSLicense ";
+constexpr const char AppServer[] = "CSLQuery::IsAppServerInstalled";
+constexpr const char NonRDP[] = "CRemoteConnectionManager::IsAllowNonRDPStack";
 
 constexpr const WCHAR AllowRemote[] = L"TerminalServices-RemoteConnectionManager-AllowRemoteConnections";
 constexpr const WCHAR AllowMultipleSessions[] = L"TerminalServices-RemoteConnectionManager-AllowMultipleSessions";
@@ -233,13 +235,92 @@ static int SingleUserPatchARM64(size_t RVA, size_t base, size_t target, size_t t
 	return 0;
 }
 
+// NonRDP. In IsAllowNonRDPStack:
+//
+//   bl   CSLQuery::IsAppServerInstalled     ->  mov w0, #0     the call "succeeded"
+//   ldr  wN, [sp, #result]                  ->  mov wN, #1     and its answer is yes
+//
+// This is what the x64 patch does with "inc dword ptr [rcx] / xor eax, eax" in place of the call.
+static int NonRDPPatchARM64(size_t RVA, size_t base, size_t target) {
+	planBegin(PATCH_NON_RDP);
+	size_t length = 256;
+	auto IP = RVA + base;
+	target += base;
+
+	while (length >= 8) {
+		auto ic = *((uint32_t*)IP);
+		if (is_arm64_bl(ic) && IP + get_imm26(ic) == target) {
+			auto next = *((uint32_t*)(IP + 4));
+			// the result must be loaded right after the call: ldr wN, [sp, #imm]
+			if (!is_arm64_ldr32_unsigned(next) || get_rn(next) != 31) break;
+			uint32_t movResult = 0x52800000;                            // mov w0, #0
+			uint32_t movAnswer = 0x52800020 | get_rt_rd(next);          // mov wN, #1
+			planWrite((void*)IP, &movResult, 4);
+			planWrite((void*)(IP + 4), &movAnswer, 4);
+			return 1;
+		}
+		IP += 4;
+		length -= 4;
+	}
+	return 0;
+}
+
+// PropertyDevice. The device redirection bits are in one 32-bit field of the WinStation
+// configuration, at offset 1F00h (1F28h in other builds):
+//
+//   ldr  wT, [xN, #0x1F00]
+//   ...
+//   ubfx wA, wT, #11, #1        ->  mov wA, #0
+//   ...
+//   ubfx wB, wT, #12, #3        ->  mov wB, #3    (#4 when UseUniversalPrinterDriverFirst is 4)
+//
+// These are the x64 patch's "shr reg, 0Bh / and" and "shr reg, 0Ch / and reg, 7". The function
+// has no name string of its own, so .text is searched for the load; exactly one place may match.
+static void PropertyDevicePatchARM64(size_t base, PIMAGE_SECTION_HEADER text) {
+	planBegin(PATCH_PROPERTY_DEVICE);
+	size_t start = base + text->VirtualAddress;
+	size_t end = start + (text->SizeOfRawData & ~(size_t)3);
+	size_t site11 = 0, site12 = 0;
+	int candidates = 0;
+
+	for (size_t IP = start; IP + 4 <= end; IP += 4) {
+		auto ic = *((uint32_t*)IP);
+		// ldr wT, [xN, #imm], imm in units of 4 bytes
+		if ((ic & 0xFFC00000) != 0xB9400000) continue;
+		auto offset = ((ic >> 10) & 0xFFF) << 2;
+		if (offset != 0x1F00 && offset != 0x1F28) continue;
+		uint32_t rt = ic & 31;
+		size_t found11 = 0, found12 = 0;
+		for (size_t p = IP + 4; p + 4 <= end && p <= IP + 32; p += 4) {
+			auto next = *((uint32_t*)p);
+			if (((next >> 5) & 31) != rt) continue;
+			if ((next & 0xFFFFFC00) == 0x530B2C00) found11 = p;         // ubfx w?, wT, #11, #1
+			else if ((next & 0xFFFFFC00) == 0x530C3800) found12 = p;    // ubfx w?, wT, #12, #3
+		}
+		if (found11 && found12) {
+			candidates++;
+			site11 = found11;
+			site12 = found12;
+		}
+	}
+	if (candidates != 1) {
+		planMiss(MISS_CODE_SHAPE, candidates ? "PropertyPatch: more than one candidate\n" : "PropertyPatch not found\n");
+		return;
+	}
+	if (readSetting("fDisablePNPRedir", 0) == 1) {
+		planSkip();
+		return;
+	}
+	uint32_t printer = readSetting("UseUniversalPrinterDriverFirst", 3) == 4 ? 4 : 3;
+	uint32_t mov0 = 0x52800000 | (*((uint32_t*)site11) & 31);                    // mov wA, #0
+	uint32_t movN = 0x52800000 | (printer << 5) | (*((uint32_t*)site12) & 31);   // mov wB, #3 or #4
+	planWrite((void*)site11, &mov0, 4);
+	planWrite((void*)site12, &movN, 4);
+}
+
 // The search. It only reads termsrv.dll: changes are queued with planWrite(), misses recorded with planMiss().
 static void findPatches(HMODULE hMod)
 {
-	// The ARM64 search has no NonRDP and no PropertyDevice patch
-	planUnsupported(PATCH_NON_RDP);
-	planUnsupported(PATCH_PROPERTY_DEVICE);
-
 	auto base = (size_t)hMod;
 	auto pDos = (PIMAGE_DOS_HEADER)base;
 	auto pNT = (PIMAGE_NT_HEADERS)(base + pDos->e_lfanew);
@@ -259,6 +340,8 @@ static void findPatches(HMODULE hMod)
 	if (IsSingleSessionPerUser != (size_t)-1 && IsSingleSessionPerUser >= rdata->VirtualAddress + 8 &&
 		!memcmp((void*)(base + IsSingleSessionPerUser - 8), "CUtils::", 8)) IsSingleSessionPerUser -= 8;
 	auto IsLicenseTypeLocalOnly = pattenMatch(base, rdata, LocalOnly, sizeof(LocalOnly) - 1);
+	auto IsAllowNonRDPStack = pattenMatch(base, rdata, NonRDP, sizeof(NonRDP));
+	auto IsAppServerInstalled = pattenMatch(base, rdata, AppServer, sizeof(AppServer));
 	auto bRemoteConnAllowed = pattenMatch(base, rdata, AllowRemote, sizeof(AllowRemote));
 
 	auto pImportDirectory = pNT->OptionalHeader.DataDirectory + IMAGE_DIRECTORY_ENTRY_IMPORT;
@@ -277,7 +360,8 @@ static void findPatches(HMODULE hMod)
 	if (pImportImage) VerifyVersion_addr = findImportFunction(pImportImage, base, "VerifyVersionInfoW");
 
 	size_t CDefPolicy_Query_addr = 0, GetInstanceOfTSLicense_addr = 0, IsSingleSessionPerUserEnabled_addr = 0,
-		IsSingleSessionPerUser_addr = 0, IsLicenseTypeLocalOnly_addr = 0, bRemoteConnAllowed_xref;
+		IsSingleSessionPerUser_addr = 0, IsLicenseTypeLocalOnly_addr = 0, IsAllowNonRDPStack_addr = 0,
+		IsAppServerInstalled_addr = 0, bRemoteConnAllowed_xref;
 	size_t CSLQuery_Initialize_addr = 0, CSLQuery_Initialize_len = 0x11000;
 
 	auto pExceptionDirectory = pNT->OptionalHeader.DataDirectory + IMAGE_DIRECTORY_ENTRY_EXCEPTION;
@@ -299,6 +383,10 @@ static void findPatches(HMODULE hMod)
 			IsSingleSessionPerUser_addr = backtraceARM64(base, FunctionTable + i, FunctionTable, FunctionTableSize)->BeginAddress;
 		else if (!IsLicenseTypeLocalOnly_addr && searchXrefARM64(base, FunctionTable + i, IsLicenseTypeLocalOnly))
 			IsLicenseTypeLocalOnly_addr = backtraceARM64(base, FunctionTable + i, FunctionTable, FunctionTableSize)->BeginAddress;
+		else if (!IsAllowNonRDPStack_addr && IsAllowNonRDPStack != -1 && searchXrefARM64(base, FunctionTable + i, IsAllowNonRDPStack))
+			IsAllowNonRDPStack_addr = backtraceARM64(base, FunctionTable + i, FunctionTable, FunctionTableSize)->BeginAddress;
+		else if (!IsAppServerInstalled_addr && IsAppServerInstalled != -1 && searchXrefARM64(base, FunctionTable + i, IsAppServerInstalled))
+			IsAppServerInstalled_addr = backtraceARM64(base, FunctionTable + i, FunctionTable, FunctionTableSize)->BeginAddress;
 		else if (!CSLQuery_Initialize_addr && (bRemoteConnAllowed_xref = searchXrefARM64(base, FunctionTable + i, bRemoteConnAllowed))) {
 			auto CSLQuery_Initialize_func = backtraceARM64(base, FunctionTable + i, FunctionTable, FunctionTableSize);
 			CSLQuery_Initialize_addr = CSLQuery_Initialize_func->BeginAddress;
@@ -309,7 +397,8 @@ static void findPatches(HMODULE hMod)
 			else CSLQuery_Initialize_len = CSLQuery_Initialize_func->UnwindData & 0x1FFC;
 		}
 		if (CDefPolicy_Query_addr && GetInstanceOfTSLicense_addr && IsSingleSessionPerUserEnabled_addr &&
-			IsSingleSessionPerUser_addr && IsLicenseTypeLocalOnly_addr && CSLQuery_Initialize_addr) break;
+			IsSingleSessionPerUser_addr && IsLicenseTypeLocalOnly_addr && CSLQuery_Initialize_addr &&
+			(IsAllowNonRDPStack_addr || IsAllowNonRDPStack == -1) && (IsAppServerInstalled_addr || IsAppServerInstalled == -1)) break;
 	}
 
 	planBegin(PATCH_SINGLE_USER);
@@ -330,6 +419,19 @@ static void findPatches(HMODULE hMod)
 	if (CDefPolicy_Query_addr)
 		DefPolicyPatchARM64(CDefPolicy_Query_addr, base);
 	else planMiss(whyNoFunction(CDefPolicy_Query), "CDefPolicy_Query not found\n");
+
+	planBegin(PATCH_NON_RDP);
+	if (IsAllowNonRDPStack_addr)
+	{
+		if (IsAppServerInstalled_addr) {
+			if (!NonRDPPatchARM64(IsAllowNonRDPStack_addr, base, IsAppServerInstalled_addr))
+				planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
+		}
+		else planMiss(whyNoFunction(IsAppServerInstalled), "IsAppServerInstalled not found\n");
+	}
+	else planMiss(whyNoFunction(IsAllowNonRDPStack), "IsAllowNonRDPStack not found\n");
+
+	PropertyDevicePatchARM64(base, text);
 
 	planBegin(PATCH_SL_POLICY);
 	if (!CSLQuery_Initialize_addr) {

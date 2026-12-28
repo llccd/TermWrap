@@ -20,7 +20,7 @@ enum PatchStatus {
 	PATCH_APPLIED,          // every queued change was written and read back
 	PATCH_WRITE_FAILED,     // found, but a write or its read-back failed
 	PATCH_SKIPPED,          // turned off by a setting (fDisablePNPRedir)
-	PATCH_UNSUPPORTED       // this architecture's search does not have the patch (ARM64: NonRDP, PropertyDevice)
+	PATCH_UNSUPPORTED       // this architecture's search does not have the patch (none at present)
 };
 
 enum MissReason {
