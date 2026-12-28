@@ -27,8 +27,9 @@
       * Fail to stock, never fail to dark. If Remote Desktop does not come back after the
         install, the script puts the stock Windows service back and restarts it.
       * It never turns Remote Desktop off by itself and leaves your settings alone
-        (NLA, port, firewall rules, one-session-per-user). One exception: Windows Home has no
-        firewall rule for Remote Desktop, so there the script adds its own, and removes it again.
+        (NLA, port, firewall rules, one-session-per-user). Windows Home has no firewall rule
+        for Remote Desktop: there the script adds its own only when you ask for it (it asks
+        during Install; Settings, 7 switches it; -Firewall for the other actions).
 
     Restarting the Remote Desktop service disconnects every Remote Desktop session. Programs in
     those sessions keep running; people can reconnect after about half a minute.
@@ -57,6 +58,12 @@
 .PARAMETER WithEndpWrap
     Install that one whatever -Extras says.
 
+.PARAMETER Firewall
+    Only on editions of Windows that have no Remote Desktop firewall rule of their own (Home).
+    Without a rule Remote Desktop works from this computer itself and from nowhere else.
+    Keep (default): leave it as it is; a new install adds no rule. Open: add the rule, so other
+    computers can connect. Closed: remove it. The menu asks instead.
+
 .PARAMETER Tag
     Download this release instead of the latest one.
 
@@ -83,6 +90,8 @@ param(
     [string]$Extras = 'Auto',
     [switch]$WithUmWrap,
     [switch]$WithEndpWrap,
+    [ValidateSet('Keep', 'Open', 'Closed')]
+    [string]$Firewall = 'Keep',
     [string]$Tag,
     [string]$ProductName,
     [string]$InstallDir,
@@ -144,7 +153,7 @@ $ScriptName  = 'SetupMenu.cmd'
 
 # Changed while the script runs. A table, so the functions below can change it whatever scope
 # they run in (the file is started as a script block, where $script: is not this scope).
-$State = @{ Source = $Source; InstallOk = $false; ExitCode = 0; Leave = $false; Temp = @(); Started = $null; OwnFile = $null; Parts = $null }
+$State = @{ Source = $Source; Firewall = $Firewall; InstallOk = $false; ExitCode = 0; Leave = $false; Temp = @(); Started = $null; OwnFile = $null; Parts = $null }
 
 $Stock = @{
     TermService  = '%SystemRoot%\System32\termsrv.dll'
@@ -157,7 +166,8 @@ $TsKey         = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 $RdpTcp        = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
 $TsPolicy      = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 $BuiltinFwRules = 'RemoteDesktop-UserMode-In-TCP', 'RemoteDesktop-UserMode-In-UDP'
-# Windows Home has no Remote Desktop firewall rules of its own. There the script adds these two.
+# Windows Home has no Remote Desktop firewall rules of its own. There the script adds these two,
+# when the user asks for connections from other computers.
 $OwnFwRules     = 'TermWrap-RemoteDesktop-In-TCP', 'TermWrap-RemoteDesktop-In-UDP'
 # Who may sign in over Remote Desktop: administrators and the members of the "Remote Desktop
 # Users" group. Windows Home has no such group. There an account needs two things of its own:
@@ -434,15 +444,19 @@ function Get-FirewallState([switch]$Quick) {
     $own = @(Get-NetFirewallRule -Name $OwnFwRules -ErrorAction SilentlyContinue)
     $text = $null
     if (& $on $builtin) { $text = "allowed by Windows' own Remote Desktop rules" }
-    elseif (& $on $own) { $text = "allowed by this setup's own rules (this edition of Windows has none)" }
+    elseif (& $on $own) { $text = "allowed by this setup's own rules (this edition of Windows has none; Settings, 7)" }
     elseif (-not $Quick -and (& $on (Get-RdpwinstFirewallRules))) { $text = "allowed by RDPWInst's 'Remote Desktop' rules" }
     $open = [bool]$text
     if (-not $open) {
         $text = if ($builtin.Count) { "Windows' Remote Desktop rules are switched off: other computers cannot connect" }
-                else { 'no rule lets Remote Desktop in: other computers cannot connect' }
+                else { 'no rule lets Remote Desktop in: only this computer itself can connect (Settings, 7 changes that)' }
     }
-    [pscustomobject]@{ Open = $open; Text = $text }
+    # NoBuiltin: this edition of Windows has no rules of its own, so open or closed is the user's choice
+    [pscustomobject]@{ Open = $open; Text = $text; NoBuiltin = ($builtin.Count -eq 0) }
 }
+
+function Test-BuiltinFirewallRules { return (@(Get-NetFirewallRule -Name $BuiltinFwRules -ErrorAction SilentlyContinue).Count -gt 0) }
+function Test-OwnFirewallRules { return (@(Get-NetFirewallRule -Name $OwnFwRules -ErrorAction SilentlyContinue).Count -gt 0) }
 
 function Remove-OwnFirewallRules {
     Get-NetFirewallRule -Name $OwnFwRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -450,12 +464,12 @@ function Remove-OwnFirewallRules {
 
 function Open-RdpFirewall {
     # Where Windows has no Remote Desktop rules of its own (Home), add two. Without them Remote
-    # Desktop listens, but no other computer can reach it. $true when the rules were added.
-    if (-not (Test-RdpEnabled)) { return $false }
-    if (@(Get-NetFirewallRule -Name $BuiltinFwRules -ErrorAction SilentlyContinue).Count) { return $false }
+    # Desktop listens, but no other computer can reach it. Only called when the user asked for
+    # that. $true when the rules were added.
     Remove-OwnFirewallRules
+    if (Test-BuiltinFirewallRules) { return $false }
     $port = Get-RdpPort
-    $about = "Added by $ProductName setup, because this edition of Windows has no Remote Desktop firewall rule of its own. Uninstall removes it."
+    $about = "Added by $ProductName setup because it was asked to let other computers connect: this edition of Windows has no Remote Desktop firewall rule of its own. Settings, 7 in the setup menu and Uninstall remove it."
     New-NetFirewallRule -Name $OwnFwRules[0] -DisplayName "Remote Desktop - $ProductName (TCP-In)" -Description $about -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Any | Out-Null
     New-NetFirewallRule -Name $OwnFwRules[1] -DisplayName "Remote Desktop - $ProductName (UDP-In)" -Description $about -Direction Inbound -Action Allow -Protocol UDP -LocalPort $port -Profile Any | Out-Null
     return $true
@@ -493,7 +507,8 @@ function Show-Summary {
     elseif (Test-Listener) {
         # Listening, but is it reachable from other computers?
         $fw = Get-FirewallState -Quick
-        if (-not $fw.Open) { Write-Host "                   Windows Firewall: $($fw.Text)." -ForegroundColor Yellow }
+        # (where Windows has no rule of its own, closed is a choice, not a fault)
+        if (-not $fw.Open) { Write-Host "                   Windows Firewall: $($fw.Text)." -ForegroundColor $(if ($fw.NoBuiltin) { 'Gray' } else { 'Yellow' }) }
     }
     Show-LastReport
     $extras = @()
@@ -551,7 +566,7 @@ function Show-Status {
     $rdp = Get-RdpLine
     Write-Field 'Remote Desktop' $rdp.Text $rdp.Color
     $fw = Get-FirewallState
-    Write-Field 'Windows Firewall' $fw.Text $(if ($fw.Open) { 'Green' } elseif ($rdp.Enabled) { 'Yellow' } else { 'White' })
+    Write-Field 'Windows Firewall' $fw.Text $(if ($fw.Open) { 'Green' } elseif ($rdp.Enabled -and -not $fw.NoBuiltin) { 'Yellow' } else { 'White' })
     try { Write-Field 'Remote users' (Format-RemoteUsers) } catch { Write-Field 'Remote users' "could not be read: $($_.Exception.Message)" 'Yellow' }
     Write-Field 'Other sessions' ('{0} signed in' -f (Get-OtherSessionCount))
     Write-Field 'Wrapper folders' $(if ($s.Dirs.Count) { $s.Dirs -join '; ' } else { 'none' })
@@ -585,6 +600,17 @@ function Read-Yes([string]$Prompt) {
     if ($a -ieq 'YES') { return $true }
     Write-Host "The answer was '$a', not YES." -ForegroundColor Yellow
     return $false
+}
+
+function Read-YesNo([string]$Prompt) {
+    # A question with two fair answers. Asked again until it is one of them; no answer at all
+    # (Enter, or the end of the input when the answers come from a file) is a no.
+    while ($true) {
+        $a = Read-Line "$Prompt (y/n)"
+        if ($a -match '^(y|yes)$') { return $true }
+        if ($a -match '^(n|no|)$') { return $false }
+        Write-Host "The answer was '$a'. Type y or n." -ForegroundColor Yellow
+    }
 }
 
 function Test-CleanRestarts {
@@ -633,8 +659,10 @@ function Restart-UmRdpService {
 # ---------------------------------------------------------------------------------------------
 function Invoke-Clean([switch]$KeepUsers) {
     # -KeepUsers: Install / repair starts from stock too, but the accounts that were allowed to sign
-    # in stay allowed. They are the user's choice, like the other settings.
+    # in stay allowed, and so does this setup's firewall rule. They are the user's choice, like
+    # the other settings.
     $s = Get-State
+    if ($KeepUsers) { $s.OwnFwRules = @() }
     $grants = @()
     if (-not $KeepUsers -and -not (Test-RdpUsersGroup)) { $grants = @(Get-DirectGrants) }
     $termHooked = -not (Test-SamePath $s.TermServiceDll $Stock.TermService)
@@ -1086,6 +1114,29 @@ function Install-EndpWrap([string]$Stage) {
     }
 }
 
+function Set-FirewallChoice {
+    # After an install. Windows' own Remote Desktop rules are left alone. Where it has none (Home),
+    # this setup's rule is there only when the user asked for it: -Firewall, or the menu's question.
+    if (Test-BuiltinFirewallRules) {
+        Remove-OwnFirewallRules
+        if ((Test-RdpEnabled) -and -not (Get-FirewallState).Open) {
+            Write-Bad "Windows Firewall: $((Get-FirewallState).Text). Under Settings, switch Remote Desktop off and on again to enable the rules."
+        }
+        return
+    }
+    $want = switch ($State.Firewall) { 'Open' { $true } 'Closed' { $false } default { Test-OwnFirewallRules } }
+    if ($want) {
+        # Made again also when it was there: the Remote Desktop port may have changed
+        [void](Open-RdpFirewall)
+        Write-Ok "Windows Firewall lets other computers connect over Remote Desktop (port $(Get-RdpPort)), as asked: this edition of Windows has no rule of its own for it."
+    } else {
+        Remove-OwnFirewallRules
+        Write-Host '[i] Windows Firewall has no rule for Remote Desktop on this edition of Windows, and none was added:' -ForegroundColor Cyan
+        Write-Host '    Remote Desktop works from this computer itself only. To let other computers connect:' -ForegroundColor Cyan
+        Write-Host '    Settings, 7 (Connections from other computers).' -ForegroundColor Cyan
+    }
+}
+
 function Invoke-Install {
     $src = Get-SourceOrRelease
     $plan = Get-Plan $src
@@ -1131,11 +1182,7 @@ function Invoke-Install {
         }
         if ($ok) {
             Write-Ok "$ProductName is installed and Remote Desktop is up."
-            if (Open-RdpFirewall) {
-                Write-Ok "Opened Windows Firewall for Remote Desktop (port $(Get-RdpPort)): this edition of Windows has no rule of its own for it."
-            } elseif ((Test-RdpEnabled) -and -not (Get-FirewallState).Open) {
-                Write-Bad "Windows Firewall: $((Get-FirewallState).Text). Under Settings, switch Remote Desktop off and on again to enable the rules."
-            }
+            Set-FirewallChoice
             if (-not (Test-RdpUsersGroup)) {
                 Write-Host '[i] On this edition of Windows only administrators may sign in over Remote Desktop,' -ForegroundColor Cyan
                 Write-Host '    until other accounts are allowed: Settings, 6 (Who may sign in over Remote Desktop).' -ForegroundColor Cyan
@@ -1224,15 +1271,22 @@ function Switch-Setting($Setting) {
     }
     $value = if ($turnOn) { $Setting.On } else { $Setting.Off }
     Set-ItemProperty -Path $Setting.Key -Name $Setting.Name -Value $value -Type DWord
-    if ($Setting.Name -eq 'fDenyTSConnections') {
-        if ($turnOn) {
-            Get-NetFirewallRule -Name $BuiltinFwRules -ErrorAction SilentlyContinue | Enable-NetFirewallRule
-            if (Open-RdpFirewall) { Write-Ok "Opened Windows Firewall for Remote Desktop (port $(Get-RdpPort))." }
-        } else {
-            Remove-OwnFirewallRules
-        }
+    if ($Setting.Name -eq 'fDenyTSConnections' -and $turnOn) {
+        # Windows' own rules go with the setting. This setup's rule (Home) is a setting of its own: 7.
+        Get-NetFirewallRule -Name $BuiltinFwRules -ErrorAction SilentlyContinue | Enable-NetFirewallRule
     }
     Write-Ok ("{0}: {1}" -f $Setting.Label, $(if ($turnOn) { 'ON' } else { 'OFF' }))
+}
+
+function Switch-Firewall {
+    # Settings, 7. Only where Windows has no Remote Desktop firewall rule of its own.
+    if (Test-OwnFirewallRules) {
+        Remove-OwnFirewallRules
+        Write-Ok 'Connections from other computers: OFF. The firewall rule is removed; Remote Desktop still works from this computer itself.'
+    } else {
+        [void](Open-RdpFirewall)
+        Write-Ok "Connections from other computers: ON. Windows Firewall now lets Remote Desktop in (port $(Get-RdpPort), every network)."
+    }
 }
 
 # ---- Who may sign in over Remote Desktop
@@ -1412,6 +1466,14 @@ function Show-SettingsMenu {
         }
         Write-MenuItem '5' 'Restart the Remote Desktop service (applies everything now)'
         Write-MenuItem '6' 'Who may sign in over Remote Desktop'
+        $ownFw = -not (Test-BuiltinFirewallRules)
+        if ($ownFw) {
+            $fwOn = Test-OwnFirewallRules
+            Write-Host '  7) ' -NoNewline -ForegroundColor Cyan
+            Write-Host ('{0,-34} ' -f 'Connections from other computers') -NoNewline -ForegroundColor White
+            Write-Host $(if ($fwOn) { 'ON ' } else { 'OFF' }) -NoNewline -ForegroundColor $(if ($fwOn) { 'Green' } else { 'Gray' })
+            Write-Host '  (a Windows Firewall rule; this edition of Windows has none)' -ForegroundColor Gray
+        }
         Write-MenuItem '0' 'Back'
         Write-Host ''
         Write-Host '  Pick a number to switch a setting on or off. Changes apply to new connections.' -ForegroundColor Gray
@@ -1428,6 +1490,10 @@ function Show-SettingsMenu {
                 if (Confirm-Restart 'This') { Restart-TermService } else { Write-Host 'Nothing changed.' }
             } elseif ($c -eq '6') {
                 Show-RemoteUsersMenu
+            } elseif ($c -eq '7' -and $ownFw) {
+                Write-Host ''
+                Write-Host '  OFF: Remote Desktop works from this computer itself only. ON: a firewall rule lets other computers connect.' -ForegroundColor Gray
+                Switch-Firewall
             } else {
                 Write-Bad "'$c' is not on the menu."
             }
@@ -1666,6 +1732,15 @@ function Invoke-InstallFromMenu {
         Write-Host "  There are no dlls next to this script, so $(if ($Tag) { "release $Tag" } else { 'the latest release' }) will be downloaded from"
         Write-Host "  https://github.com/$ReleaseRepo/releases and checked against its SHA-256."
     }
+    if (-not (Test-BuiltinFirewallRules)) {
+        # Windows Home: no Remote Desktop firewall rule. Whether to add one is the user's choice.
+        Write-Host ''
+        Write-Host '  This edition of Windows has no firewall rule for Remote Desktop. Without one, Remote Desktop'
+        Write-Host '  works from this computer itself only. A rule lets other computers connect (on every network).'
+        if (Test-OwnFirewallRules) { Write-Host '  There is such a rule now, added by this setup.' -ForegroundColor Gray }
+        $State.Firewall = if (Read-YesNo 'Should other computers be able to connect to this one over Remote Desktop?') { 'Open' } else { 'Closed' }
+        Write-Host "  $(if ($State.Firewall -eq 'Open') { 'A firewall rule will be added.' } else { 'No firewall rule.' }) Settings, 7 changes it later." -ForegroundColor Gray
+    }
     if (-not (Confirm-Restart 'Installing')) { Write-Host 'Nothing changed.'; return }
     Invoke-Install
 }
@@ -1742,7 +1817,7 @@ function Show-Menu {
 function Get-RelaunchArguments {
     # This run's arguments again, for the elevated copy. Values go in single quotes: the batch
     # part hands the whole line to PowerShell inside double quotes.
-    $a = @('-Action', $Action, '-Extras', $Extras)
+    $a = @('-Action', $Action, '-Extras', $Extras, '-Firewall', $Firewall)
     if ($WithUmWrap) { $a += '-WithUmWrap' }
     if ($WithEndpWrap) { $a += '-WithEndpWrap' }
     foreach ($p in @(@('-Source', $Source), @('-Tag', $Tag))) {
