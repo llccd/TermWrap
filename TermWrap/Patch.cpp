@@ -77,6 +77,13 @@ static void planWrite(void* addr, const void* bytes, size_t len)
 	memcpy(w->bytes, bytes, len);
 }
 
+static bool planHasWrites(PatchId id)
+{
+	for (unsigned i = 0; i < planCount; i++)
+		if (planWrites[i].id == id) return true;
+	return false;
+}
+
 // A missing name string and a string that nothing refers to are different problems
 static MissReason whyNoFunction(size_t stringRva)
 {
@@ -137,15 +144,19 @@ constexpr const WCHAR AllowMultimon[] = L"TerminalServices-RemoteConnectionManag
 // helpers build the same change for any other register and are used where the code used to give
 // up with "Unknown reg".
 
-// mov reg, value for one of the eight classic 32-bit registers, padded with nops to 'room' bytes
+// mov reg, value for any 32-bit register, padded with nops to 'room' bytes
 static bool PropertyGeneric(void* addr, ZydisRegister reg, DWORD value, size_t room)
 {
 	BYTE buf[8];
-	if (ZydisRegisterGetClass(reg) != ZYDIS_REGCLASS_GPR32 || ZydisRegisterGetId(reg) >= 8 ||
-		room < 5 || room > sizeof(buf)) return false;
-	buf[0] = (BYTE)(0xB8 + ZydisRegisterGetId(reg));
-	memcpy(buf + 1, &value, 4);
-	memset(buf + 5, 0x90, room - 5);
+	if (ZydisRegisterGetClass(reg) != ZYDIS_REGCLASS_GPR32) return false;
+	auto id = ZydisRegisterGetId(reg);
+	size_t n = 0;
+	if (id >= 8) buf[n++] = 0x41;           // r8d..r15d (x64 only)
+	if (room < n + 5 || room > sizeof(buf)) return false;
+	buf[n++] = (BYTE)(0xB8 + (id & 7));
+	memcpy(buf + n, &value, 4);
+	n += 4;
+	memset(buf + n, 0x90, room - n);
 	planWrite(addr, buf, room);
 	return true;
 }
@@ -722,9 +733,12 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 					operands[0].reg.value == reg && operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
 					operands[1].imm.value.u == 0x0b)
 				{
-					if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)(IP + instruction.length), length, &instruction, operands)) ||
+					// r8d..r15d need one more byte for both instructions
+					auto shrLength = instruction.length;
+					ZyanU8 maxAnd = ZydisRegisterGetId(reg) >= 8 ? 4 : 3;
+					if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)(IP + shrLength), length, &instruction, operands)) ||
 						instruction.mnemonic != ZYDIS_MNEMONIC_AND || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
-						operands[0].reg.value != reg || instruction.length > 3) break;
+						operands[0].reg.value != reg || instruction.length > maxAnd) break;
 
 					if (readSetting("fDisablePNPRedir", 0) == 1) {
 						planSkip();
@@ -741,7 +755,7 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						planWrite((void*)IP, "\xBE\x00\x00\x00\x00\x90", 3 + instruction.length);
 						break;
 					default:
-						if (!PropertyGeneric((void*)IP, reg, 0, 3 + instruction.length))
+						if (!PropertyGeneric((void*)IP, reg, 0, shrLength + instruction.length))
 							planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
@@ -756,7 +770,8 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						instruction.mnemonic != ZYDIS_MNEMONIC_SHR || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
 						operands[0].reg.value != reg || operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE ||
 						operands[1].imm.value.u != 0x0c) continue;
-					if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)(target + instruction.length), length, &instruction, operands)) ||
+					auto shrLength2 = instruction.length;
+					if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)(target + shrLength2), length, &instruction, operands)) ||
 						instruction.mnemonic != ZYDIS_MNEMONIC_AND || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
 						operands[0].reg.value != reg || operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE ||
 						operands[1].imm.value.u != 7) break;
@@ -776,7 +791,7 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						planWrite((void*)target, buf, 3 + instruction.length);
 						break;
 					default:
-						if (!PropertyGeneric((void*)target, reg, (DWORD)buf[1], 3 + instruction.length))
+						if (!PropertyGeneric((void*)target, reg, (DWORD)buf[1], shrLength2 + instruction.length))
 							planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
@@ -858,7 +873,7 @@ static void findPatches(HMODULE hMod)
 				if (range_in_range(visited, addr)) continue;
 
 				auto j = addr;
-				ZyanUSize l = text->SizeOfRawData - (j - base);
+				ZyanUSize l = base + text->VirtualAddress + text->SizeOfRawData - j;   // up to the end of .text
 				while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, (void*)j, l, &instruction, operands))) {
 					j += instruction.length;
 					l -= instruction.length;
@@ -1015,8 +1030,9 @@ fin:
 			if (!NonRDPPatch(&decoder, IsAllowNonRDPStack_addr, base, IsAppServerInstalled_addr)) {
 				// CSLQuery::IsAppServerInstalled may be inlined, search all occurrence
 #ifndef _WIN64
-			IP = base + IsAppServerInstalled_idx;
-			length = text->SizeOfRawData - (IsAppServerInstalled_idx - base);
+			// On x86 IsAppServerInstalled_idx is an address (see range_next_val above), not an RVA
+			IP = IsAppServerInstalled_idx;
+			length = base + text->VirtualAddress + text->SizeOfRawData - IP;
 
 			while (length >= 5)
 				if (!memcmp((void*)IP, "\x8B\xFF\x55\x8B\xEC", 5)) {
@@ -1028,7 +1044,7 @@ fin:
 						if (range_in_range(visited, addr)) continue;
 
 						auto j = addr;
-						ZyanUSize l = text->SizeOfRawData - (j - base);
+						ZyanUSize l = base + text->VirtualAddress + text->SizeOfRawData - j;   // up to the end of .text
 						while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, (void*)j, l, &instruction, operands))) {
 							j += instruction.length;
 							l -= instruction.length;
@@ -1070,6 +1086,7 @@ fin:
 fin2:
 			min_heap_free(&jmpAddr);
 			range_clear(visited);
+			if (!planHasWrites(PATCH_NON_RDP)) planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
 #else
 				DWORD i = IsAppServerInstalled_idx;
 				for (; i < FunctionTableSize; i++) {

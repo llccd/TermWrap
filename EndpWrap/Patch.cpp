@@ -46,7 +46,7 @@ void patch(HMODULE hMod)
 				if (range_in_range(visited, addr)) continue;
 
 				auto j = addr;
-				ZyanUSize l = text->SizeOfRawData - (j - base);
+				ZyanUSize l = base + text->VirtualAddress + text->SizeOfRawData - j;   // up to the end of .text
 				while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, (void*)j, l, &instruction, operands))) {
 					j += instruction.length;
 					l -= instruction.length;
