@@ -1,0 +1,209 @@
+name: Build and release
+
+# Every push to master and every pull request: build for x64, x86 and ARM64, put the release zip
+# together and install it on an x64 and an ARM64 machine with setup\SetupMenu.cmd.
+# A version tag (v0.8): the same, and then the tested zip is published as a release.
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build Zydis (DLL and static, x64 and Win32)
+        shell: cmd
+        run: |
+          msbuild zydis\msvc\zydis\Zydis.vcxproj /m /nologo /v:m /p:Configuration="Release MD DLL" /p:Platform=x64 || exit /b 1
+          msbuild zydis\msvc\zydis\Zydis.vcxproj /m /nologo /v:m /p:Configuration="Release MD DLL" /p:Platform=Win32 || exit /b 1
+          msbuild zydis\msvc\zydis\Zydis.vcxproj /m /nologo /v:m /p:Configuration="Release MT" /p:Platform=x64 /p:OutDir=..\bin\ReleaseX64MT\ || exit /b 1
+          msbuild zydis\msvc\zydis\Zydis.vcxproj /m /nologo /v:m /p:Configuration="Release MT" /p:Platform=Win32 /p:OutDir=..\bin\ReleaseX86MT\ || exit /b 1
+
+      - name: Build the wrappers, default (x64 and Win32)
+        shell: cmd
+        run: |
+          msbuild TermWrap.sln /m /nologo /v:m /p:Configuration=Release /p:Platform=x64 || exit /b 1
+          msbuild TermWrap.sln /m /nologo /v:m /p:Configuration=Release /p:Platform=Win32 || exit /b 1
+
+      - name: Build the wrappers, static (x64 and Win32)
+        shell: cmd
+        run: |
+          msbuild TermWrap.sln /m /nologo /v:m /p:Configuration=Release /p:Platform=x64 /p:StaticZydis=true || exit /b 1
+          msbuild TermWrap.sln /m /nologo /v:m /p:Configuration=Release /p:Platform=Win32 /p:StaticZydis=true || exit /b 1
+
+      # A release is made of the static dlls: each stands alone, no Zydis.dll and no redistributable
+      - name: Collect the static dlls
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force part\x64, part\x86 | Out-Null
+          Copy-Item x64\ReleaseStatic\TermWrap.dll, x64\ReleaseStatic\UmWrap.dll, x64\ReleaseStatic\EndpWrap.dll part\x64
+          Copy-Item ReleaseStatic\TermWrap.dll, ReleaseStatic\UmWrap.dll, ReleaseStatic\EndpWrap.dll part\x86
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-x64-x86
+          path: part
+
+  arm64:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: arm64
+
+      - name: Build the wrappers for ARM64, default and static
+        shell: cmd
+        run: |
+          rem version.h is normally written by the x64 TermWrap project, which is not built here
+          powershell -NoProfile -ExecutionPolicy Bypass -File TermWrap\gen_version.ps1 -OutPath TermWrap\version.h || exit /b 1
+          msbuild TermWrapARM64\TermWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64 /p:SolutionDir=%CD%\ || exit /b 1
+          msbuild UmWrapARM64\UmWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64 /p:SolutionDir=%CD%\ || exit /b 1
+          rem EndpWrap is an ARM64X dll: the ARM64EC platform builds the ARM64 half too and links both
+          msbuild EndpWrapARM64\EndpWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64EC /p:SolutionDir=%CD%\ || exit /b 1
+          msbuild TermWrapARM64\TermWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64 /p:SolutionDir=%CD%\ /p:StaticZydis=true || exit /b 1
+          msbuild UmWrapARM64\UmWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64 /p:SolutionDir=%CD%\ /p:StaticZydis=true || exit /b 1
+          msbuild EndpWrapARM64\EndpWrapARM64.vcxproj /m /nologo /v:m /p:Configuration=Release /p:Platform=ARM64EC /p:SolutionDir=%CD%\ /p:StaticZydis=true || exit /b 1
+
+      - name: Collect the static dlls
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force part\arm64 | Out-Null
+          Copy-Item ARM64\ReleaseStatic\TermWrap.dll, ARM64\ReleaseStatic\UmWrap.dll, ARM64EC\ReleaseStatic\EndpWrap.dll part\arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-arm64
+          path: part
+
+  # One zip for every architecture: x64\, x86\ and arm64\ with the dlls, and SetupMenu.cmd
+  package:
+    needs: [build, arm64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: zip
+          merge-multiple: true
+
+      - name: Put the release zip together
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
+          $name = if ($tag) { 'TermWrap-' + $tag.TrimStart('v') } else { 'TermWrap-' + $env:GITHUB_SHA.Substring(0, 8) }
+          $machine = @{ x64 = 0x8664; x86 = 0x014C; arm64 = 0xAA64 }
+          $bad = 0
+          foreach ($arch in 'x64', 'x86', 'arm64') {
+            foreach ($w in 'TermWrap', 'UmWrap', 'EndpWrap') {
+              $dll = "zip\$arch\$w.dll"
+              if (-not (Test-Path $dll)) { Write-Host "::error::$dll is missing"; $bad++; continue }
+              $b = [IO.File]::ReadAllBytes((Resolve-Path $dll)); $m = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+              if ($m -ne $machine[$arch]) { Write-Host ('::error::{0} is machine type 0x{1:X4}' -f $dll, $m); $bad++ }
+              # The static build imports nothing but Windows itself
+              $text = [Text.Encoding]::ASCII.GetString($b)
+              foreach ($dep in 'Zydis.dll', 'VCRUNTIME') { if ($text.IndexOf($dep, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Write-Host "::error::$dll needs $dep"; $bad++ } }
+              # A release is made of builds of exactly its tag: the setup script compares that version
+              $says = ([string](Get-Item $dll).VersionInfo.ProductVersion).Trim()
+              Write-Host "$dll  $says"
+              if ($tag -and $says -ne $tag) { Write-Host "::error::$dll says it is '$says', not $tag"; $bad++ }
+            }
+          }
+          if ($bad) { exit 1 }
+          # The copy of the setup script in a release knows which release it came with
+          $script = [IO.File]::ReadAllText((Resolve-Path setup\SetupMenu.cmd))
+          if ($tag) {
+            if ($script -notmatch "ReleaseTag\s*=\s*''") { Write-Host "::error::ReleaseTag = '' is not in the settings block of SetupMenu.cmd"; exit 1 }
+            $script = [regex]::Replace($script, "(ReleaseTag\s*=\s*)''", "`$1'$tag'", 1)
+          }
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path zip) 'SetupMenu.cmd'), $script, (New-Object Text.ASCIIEncoding))
+          Copy-Item LICENSE zip\LICENSE.txt
+          New-Item -ItemType Directory -Force release | Out-Null
+          Compress-Archive -Path zip\* -DestinationPath "release\$name.zip"
+          $hash = (Get-FileHash "release\$name.zip" -Algorithm SHA256).Hash
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path release) "$name.zip.sha256"), "$hash  $name.zip`n", (New-Object Text.ASCIIEncoding))
+          Write-Host "$name.zip  $hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release
+
+  # The zip as a user gets it: unpack, install with SetupMenu.cmd, look at the reports, uninstall
+  install-test:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+
+      - name: Install from the zip, check, uninstall
+        shell: powershell
+        run: |
+          Expand-Archive (Get-ChildItem release\*.zip | Select-Object -First 1).FullName unpacked
+          $setup = (Resolve-Path unpacked\SetupMenu.cmd).Path
+          function Setup([string]$arguments) {
+            $out = @(cmd /c "`"$setup`" $arguments" 2>&1 | ForEach-Object { "$_" })
+            $out | ForEach-Object { Write-Host "    $_" }
+            if ($LASTEXITCODE) { Write-Host "::error::SetupMenu.cmd $arguments ended with exit code $LASTEXITCODE"; exit 1 }
+            return ($out -join "`n")
+          }
+          function Need([string]$text, [string]$pattern, [string]$what) {
+            if ($text -match $pattern) { Write-Host "  ok   $what" } else { Write-Host "::error::$what"; $script:bad++ }
+          }
+          $bad = 0
+          [void](Setup '-Action Install -Extras All')
+          $status = Setup '-Action Status'
+          Need $status 'Loaded wrapper\s*: .*termwrap\.dll' 'TermWrap.dll is loaded in the Remote Desktop service'
+          Need $status 'Engine report\s*: all patches applied' 'the engine, inside the service, applied every patch'
+          Need $status 'UmWrap report\s*: all changes of UmWrap made' 'UmWrap, inside its service, made both changes'
+          Need $status 'AudioEnumerator\s*: EndpWrap\.dll' 'EndpWrap is installed'
+          $status = Setup '-Action Uninstall'
+          Need $status 'Engine\s*: stock Windows' 'uninstall went back to stock Windows'
+          Need $status 'Loaded wrapper\s*: none' 'no wrapper is loaded any more'
+          if ($bad) { exit 1 }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: install-test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $flags = @('--repo', $env:GITHUB_REPOSITORY, '--title', $tag, '--generate-notes', '--verify-tag')
+          if ($tag -match '-') { $flags += '--prerelease' }
+          gh release create $tag @flags (Get-ChildItem release\*.zip).FullName (Get-ChildItem release\*.sha256).FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
