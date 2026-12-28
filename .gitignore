@@ -5,3 +5,4 @@ x64/
 *.dll
 *.aps
 TermWrap/version.h
+ReleaseStatic/

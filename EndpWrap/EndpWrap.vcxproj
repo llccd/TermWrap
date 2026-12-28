@@ -182,6 +182,7 @@
       <AdditionalOptions>/nocoffgrpinfo %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
+  <Import Project="$(SolutionDir)Static.props" Condition="'$(Configuration)'=='Release' and '$(StaticZydis)'=='true'" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
