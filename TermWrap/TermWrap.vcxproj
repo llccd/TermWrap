@@ -183,6 +183,7 @@
   <ItemGroup>
     <ClCompile Include="DllMain.cpp" />
     <ClCompile Include="Patch.cpp" />
+    <ClCompile Include="Report.cpp" />
   </ItemGroup>
   <ItemGroup>
     <CustomBuild Condition="'$(Configuration)'=='Release' and '$(StaticZydis)'!='true'" Include="msvcrt.def">
