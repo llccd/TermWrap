@@ -518,6 +518,61 @@ static int NonRDPPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t ta
 	return 0;
 }
 
+#ifndef _WIN64
+// x86, IsAppServerInstalled inlined into IsAllowNonRDPStack (seen in 10.0.17763.134):
+//
+//   mov  reg, [bAppServerAllowed]
+//   neg  reg
+//   sbb  reg, reg
+//   and  reg, [bIsAppCompat]       <- reg is "the app server is installed"
+//   ...
+//   test reg, reg
+//
+// There is no call to replace, so make the result true where it is computed:
+// "and reg, [mem]" (6 bytes) becomes "or reg, 1" and three nops.
+static int NonRDPInlinedPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
+	planBegin(PATCH_NON_RDP);
+	ZyanUSize length = 256;
+	ZydisDecodedInstruction instruction;
+	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+	auto IP = RVA + base;
+	int step = 0;
+	auto reg = ZYDIS_REGISTER_NONE;
+
+	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
+	{
+		auto absolute = [&](int i) {
+			return operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[i].mem.base == ZYDIS_REGISTER_NONE &&
+				operands[i].mem.index == ZYDIS_REGISTER_NONE && operands[i].mem.disp.size != 0;
+		};
+		if (step == 0 && instruction.mnemonic == ZYDIS_MNEMONIC_MOV && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+			ZydisRegisterGetClass(operands[0].reg.value) == ZYDIS_REGCLASS_GPR32 && absolute(1)) {
+			reg = operands[0].reg.value;
+			step = 1;
+		}
+		else if (step == 1 && instruction.mnemonic == ZYDIS_MNEMONIC_NEG && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+			operands[0].reg.value == reg) step = 2;
+		else if (step == 2 && instruction.mnemonic == ZYDIS_MNEMONIC_SBB && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+			operands[0].reg.value == reg && operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER && operands[1].reg.value == reg) step = 3;
+		else if (step == 3 && instruction.mnemonic == ZYDIS_MNEMONIC_AND && operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+			operands[0].reg.value == reg && absolute(1) && instruction.length == 6) {
+			BYTE buf[6] = { 0x83, (BYTE)(0xC8 | ZydisRegisterGetId(reg)), 0x01, 0x90, 0x90, 0x90 };
+			planWrite((void*)IP, buf, 6);
+			return 1;
+		}
+		else if (step == 0 && instruction.mnemonic == ZYDIS_MNEMONIC_RET) break;
+		else if (step != 0) {
+			// the four instructions must follow each other; start over, this one may be a new "mov reg, [mem]"
+			step = 0;
+			continue;
+		}
+		IP += instruction.length;
+		length -= instruction.length;
+	}
+	return 0;
+}
+#endif
+
 static size_t PropertyDeviceAddr(ZydisDecoder* decoder, size_t RVA, size_t base, size_t target) {
 	ZyanUSize length = 256;
 	ZydisDecodedInstruction instruction;
@@ -890,9 +945,6 @@ fin:
 		return;
 	}
 
-	IP = base + CSLQuery_Initialize_addr;
-	length = CSLQuery_Initialize_len;
-
 	planBegin(PATCH_LOCAL_ONLY);
 	if (GetInstanceOfTSLicense_addr)
 	{
@@ -965,7 +1017,8 @@ fin:
 fin2:
 			min_heap_free(&jmpAddr);
 			range_clear(visited);
-			if (!planHasWrites(PATCH_NON_RDP)) planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
+			if (!planHasWrites(PATCH_NON_RDP) && !NonRDPInlinedPatch(&decoder, IsAllowNonRDPStack_addr, base))
+				planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
 #else
 				DWORD i = IsAppServerInstalled_idx;
 				for (; i < FunctionTableSize; i++) {
@@ -999,6 +1052,11 @@ fin2:
 	auto bFUSEnabled = pattenMatch(base, rdata, AllowMultipleSessions, sizeof(AllowMultipleSessions));
 	auto bAppServerAllowed = pattenMatch(base, rdata, AllowAppServer, sizeof(AllowAppServer));
 	auto bMultimonAllowed = pattenMatch(base, rdata, AllowMultimon, sizeof(AllowMultimon));
+
+	// Set here, not earlier: on x86 the search for an inlined IsAppServerInstalled above uses the
+	// same two variables, and left this scan with nothing to read ("bInitialized not found")
+	IP = base + CSLQuery_Initialize_addr;
+	length = CSLQuery_Initialize_len;
 
 	auto found = false;
 	size_t bInitialized_addr = 0;
