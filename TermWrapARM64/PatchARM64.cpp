@@ -22,6 +22,9 @@ static size_t searchXrefARM64(size_t base, PIMAGE_ARM64_RUNTIME_FUNCTION_ENTRY f
 		auto xdata = (IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY_XDATA*)(base + (func->UnwindData & ~3));
 		endIP = IP + ((xdata->HeaderData & 0x3FFFF) << 2);
 	}
+	// Flag 3: a thunk that borrows the unwind data of another entry (Windows before 24H2 has
+	// hundreds). UnwindData is that entry's address, not a length, and a thunk refers to no string.
+	else if (func->Flag == 3) return 0;
 	else endIP = IP + (func->UnwindData & 0x1FFC);
 
 	while (IP + 8 <= endIP) {
@@ -265,6 +268,17 @@ static int NonRDPPatchARM64(size_t RVA, size_t base, size_t target) {
 	return 0;
 }
 
+// NonRDP when IsAppServerInstalled is inlined (Windows 10, and Windows 11 before 24H2): there is
+// no call to replace. An installed app server makes IsAllowNonRDPStack return 1 and nothing else,
+// so the function is made to return 1 at once:
+//
+//   mov  w0, #1
+//   ret
+static void NonRDPInlinedPatchARM64(size_t RVA, size_t base) {
+	static const uint32_t allow[2] = { 0x52800020, 0xD65F03C0 };
+	planWrite((void*)(RVA + base), allow, sizeof(allow));
+}
+
 // PropertyDevice. The device redirection bits are in one 32-bit field of the WinStation
 // configuration, at offset 1F00h (1F28h in other builds):
 //
@@ -365,8 +379,8 @@ static void findPatches(HMODULE hMod)
 	size_t CSLQuery_Initialize_addr = 0, CSLQuery_Initialize_len = 0x11000;
 
 	auto pExceptionDirectory = pNT->OptionalHeader.DataDirectory + IMAGE_DIRECTORY_ENTRY_EXCEPTION;
-	auto FunctionTable = (PRUNTIME_FUNCTION)(base + pExceptionDirectory->VirtualAddress);
-	auto FunctionTableSize = pExceptionDirectory->Size / (DWORD)sizeof(RUNTIME_FUNCTION);
+	auto FunctionTable = (PIMAGE_ARM64_RUNTIME_FUNCTION_ENTRY)(base + pExceptionDirectory->VirtualAddress);
+	auto FunctionTableSize = pExceptionDirectory->Size / (DWORD)sizeof(IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY);
 	if (!FunctionTableSize) {
 		planMissAll(MISS_IMAGE, "Exception directory not found, nothing patched\n");
 		return;
@@ -423,11 +437,8 @@ static void findPatches(HMODULE hMod)
 	planBegin(PATCH_NON_RDP);
 	if (IsAllowNonRDPStack_addr)
 	{
-		if (IsAppServerInstalled_addr) {
-			if (!NonRDPPatchARM64(IsAllowNonRDPStack_addr, base, IsAppServerInstalled_addr))
-				planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
-		}
-		else planMiss(whyNoFunction(IsAppServerInstalled), "IsAppServerInstalled not found\n");
+		if (!IsAppServerInstalled_addr || !NonRDPPatchARM64(IsAllowNonRDPStack_addr, base, IsAppServerInstalled_addr))
+			NonRDPInlinedPatchARM64(IsAllowNonRDPStack_addr, base);
 	}
 	else planMiss(whyNoFunction(IsAllowNonRDPStack), "IsAllowNonRDPStack not found\n");
 
