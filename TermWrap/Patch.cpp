@@ -1,4 +1,120 @@
 #include "Utils.cpp"
+#include "Report.h"
+
+// ---- find first, then apply -----------------------------------------------------------------
+// The search functions below never write to termsrv.dll. planWrite() queues a change and
+// planMiss() records why a patch could not be found; applyPlan() then writes every queued
+// change, reads it back, and fills in the report.
+
+#define PLAN_MAX_WRITES 32
+#define PLAN_MAX_BYTES 24
+
+struct PlannedWrite {
+	PatchId id;
+	void* addr;
+	size_t len;
+	BYTE bytes[PLAN_MAX_BYTES];
+};
+
+static PlannedWrite planWrites[PLAN_MAX_WRITES];
+static unsigned planCount;
+static PatchId planCurrent;
+static size_t planBase, planSize;
+static PatchReport report;
+
+static void planReset(HMODULE hMod)
+{
+	planBase = (size_t)hMod;
+	planSize = ((PIMAGE_NT_HEADERS)(planBase + ((PIMAGE_DOS_HEADER)planBase)->e_lfanew))->OptionalHeader.SizeOfImage;
+	planCount = 0;
+	planCurrent = PATCH_SINGLE_USER;
+	memset(&report, 0, sizeof(report));
+}
+
+// The patch that the following planWrite/planMiss calls belong to
+static void planBegin(PatchId id)
+{
+	planCurrent = id;
+}
+
+// Keeps the first reason for each patch: it is the one closest to the cause
+static void planMiss(MissReason reason, const char* text)
+{
+	auto r = report.patch + planCurrent;
+	if (r->reason == MISS_NONE) {
+		r->reason = reason;
+		r->detail = text;
+	}
+	OutputDebugStringA(text);
+}
+
+// Something every patch needs is missing
+static void planMissAll(MissReason reason, const char* text)
+{
+	for (int i = 0; i < PATCH_COUNT; i++)
+		if (report.patch[i].reason == MISS_NONE) {
+			report.patch[i].reason = reason;
+			report.patch[i].detail = text;
+		}
+	OutputDebugStringA(text);
+}
+
+static void planSkip()
+{
+	report.patch[planCurrent].status = PATCH_SKIPPED;
+}
+
+static void planWrite(void* addr, const void* bytes, size_t len)
+{
+	if (planCount >= PLAN_MAX_WRITES || len > PLAN_MAX_BYTES) {
+		planMiss(MISS_WRITE, "Patch plan is full\n");
+		return;
+	}
+	auto w = planWrites + planCount++;
+	w->id = planCurrent;
+	w->addr = addr;
+	w->len = len;
+	memcpy(w->bytes, bytes, len);
+}
+
+// A missing name string and a string that nothing refers to are different problems
+static MissReason whyNoFunction(size_t stringRva)
+{
+	return stringRva == (size_t)-1 ? MISS_NAME_STRING : MISS_FUNCTION;
+}
+
+static void applyPlan()
+{
+	for (unsigned i = 0; i < planCount; i++) {
+		auto w = planWrites + i;
+		auto r = report.patch + w->id;
+		auto addr = (size_t)w->addr;
+		SIZE_T written = 0;
+		// Only inside the image, and only what reads back as written
+		if (addr >= planBase && addr - planBase <= planSize - w->len &&
+			WriteProcessMemory(GetCurrentProcess(), w->addr, w->bytes, w->len, &written) &&
+			written == w->len && !memcmp(w->addr, w->bytes, w->len)) {
+			if (!r->writes) r->firstRva = (unsigned)(addr - planBase);
+			r->writes++;
+		}
+		else {
+			r->status = PATCH_WRITE_FAILED;
+			r->reason = MISS_WRITE;
+			r->detail = "A change could not be written\n";
+			OutputDebugStringA(r->detail);
+		}
+	}
+	for (int i = 0; i < PATCH_COUNT; i++) {
+		auto r = report.patch + i;
+		if (r->status == PATCH_WRITE_FAILED) continue;
+		if (r->writes) r->status = PATCH_APPLIED;
+		else if (r->status != PATCH_SKIPPED) {
+			r->status = PATCH_NOT_FOUND;
+			if (r->reason == MISS_NONE) r->reason = MISS_NOT_ATTEMPTED;
+		}
+	}
+}
+// ---------------------------------------------------------------------------------------------
 
 constexpr const char Query[] = "CDefPolicy::Query";
 constexpr const char LocalOnly[] = "CSLQuery::IsTerminalTypeLocalOnly";
@@ -16,12 +132,12 @@ constexpr const WCHAR AllowAppServer[] = L"TerminalServices-RemoteConnectionMana
 constexpr const WCHAR AllowMultimon[] = L"TerminalServices-RemoteConnectionManager-AllowMultimon";
 
 static void LocalOnlyPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t target) {
+	planBegin(PATCH_LOCAL_ONLY);
 	ZyanUSize length = 256;
 	ZydisDecodedInstruction instruction;
 	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
 	auto IP = RVA + base;
 	target += base;
-	SIZE_T written = 0;
 
 	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
 	{
@@ -76,16 +192,17 @@ static void LocalOnlyPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_
 				operands[1].reg.value != REG_IP ||
 				target != IP + operands[0].imm.value.u + instruction.length) break;
 
-			if (instruction.raw.imm[0].offset == 2) WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x90\xE9", 2, &written);
-			else WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xEB", 1, &written);
+			if (instruction.raw.imm[0].offset == 2) planWrite((void*)IP, "\x90\xE9", 2);
+			else planWrite((void*)IP, "\xEB", 1);
 
 			return;
 		}
 	}
-	OutputDebugStringA("LocalOnlyPatch not found\n");
+	planMiss(MISS_CODE_SHAPE, "LocalOnlyPatch not found\n");
 }
 
 static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
+	planBegin(PATCH_DEF_POLICY);
 	ZyanUSize length = 128;
 	ZyanUSize lastLength = 0;
 	ZyanUSize instLength;
@@ -96,7 +213,6 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 	auto mov_target = ZYDIS_REGISTER_NONE;
 	auto mov_base2 = ZYDIS_REGISTER_NONE;
 	auto mov_target2 = ZYDIS_REGISTER_NONE;
-	SIZE_T written = 0;
 
 	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
 	{
@@ -116,12 +232,12 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 				{
 					if (lastLength == 7) {
 						if (mov_base == ZYDIS_REGISTER_RDI)
-							WriteProcessMemory(GetCurrentProcess(), (void*)(IP - lastLength), "\xC7\x87\x38\x06\x00\x00\x00\x01\x00\x00\xEB", 11, &written);
+							planWrite((void*)(IP - lastLength), "\xC7\x87\x38\x06\x00\x00\x00\x01\x00\x00\xEB", 11);
 						else
-							OutputDebugStringA("DefPolicyPatch: Unknown reg2\n");
+							planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 					}
 					else
-						OutputDebugStringA("DefPolicyPatch: Unknown _jmp\n");
+						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown _jmp\n");
 					return;
 				}
 				else if (instruction.mnemonic != ZYDIS_MNEMONIC_JZ && instruction.mnemonic != ZYDIS_MNEMONIC_POP)
@@ -129,12 +245,12 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 
 				if (mov_target2 == ZYDIS_REGISTER_EDI) {
 					if (mov_base == ZYDIS_REGISTER_RCX)
-						WriteProcessMemory(GetCurrentProcess(), (void*)(IP - lastLength), "\xBF\x00\x01\x00\x00\x89\xB9\x38\x06\x00\x00\x90\x90\x90", 14, &written);
+						planWrite((void*)(IP - lastLength), "\xBF\x00\x01\x00\x00\x89\xB9\x38\x06\x00\x00\x90\x90\x90", 14);
 					else
-						OutputDebugStringA("DefPolicyPatch: Unknown reg2\n");
+						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 				}
 				else
-					OutputDebugStringA("DefPolicyPatch: Unknown reg1\n");
+					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
 
 				return;
 			}
@@ -159,24 +275,24 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 				IP -= lastLength;
 
 				if (reg1 != ZYDIS_REGISTER_EAX) {
-					OutputDebugStringA("DefPolicyPatch: Unknown reg1\n");
+					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
 					return;
 				}
 
 				switch (reg2) {
 				case ZYDIS_REGISTER_ECX:
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x20\x03\x00\x00\xEB\x0E", 13, &written);
+					planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x20\x03\x00\x00\xEB\x0E", 13);
 					break;
 #ifdef _WIN64
 				case ZYDIS_REGISTER_RCX:
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x38\x06\x00\x00\x90\xEB", 13, &written);
+					planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x38\x06\x00\x00\x90\xEB", 13);
 					break;
 				case ZYDIS_REGISTER_RDI:
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x87\x38\x06\x00\x00\x90\xEB", 13, &written);
+					planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x87\x38\x06\x00\x00\x90\xEB", 13);
 					break;
 #endif
 				default:
-					OutputDebugStringA("DefPolicyPatch: Unknown reg2\n");
+					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 					break;
 				}
 				return;
@@ -186,34 +302,34 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 
 			if (reg1 == ZYDIS_REGISTER_EDX) {
 				if (operands[0].mem.base != ZYDIS_REGISTER_ECX) {
-					OutputDebugStringA("DefPolicyPatch: Unknown reg2\n");
+					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 					return;
 				}
-				WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xBA\x00\x01\x00\x00\x89\x91\x20\x03\x00\x00\x5E\x90", 13, &written);
+				planWrite((void*)IP, "\xBA\x00\x01\x00\x00\x89\x91\x20\x03\x00\x00\x5E\x90", 13);
 				return;
 			}
 			else if (reg1 != ZYDIS_REGISTER_EAX) {
-				OutputDebugStringA("DefPolicyPatch: Unknown reg1\n");
+				planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
 				return;
 			}
 
 			switch (reg2) {
 			case ZYDIS_REGISTER_ECX:
-				WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x24\x03\x00\x00\x90", 12, &written);
+				planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x24\x03\x00\x00\x90", 12);
 				break;
 			case ZYDIS_REGISTER_ESI:
-				WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x86\x20\x03\x00\x00\x90", 12, &written);
+				planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x86\x20\x03\x00\x00\x90", 12);
 				break;
 #ifdef _WIN64
 			case ZYDIS_REGISTER_RCX:
-				WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x38\x06\x00\x00\x90", 12, &written);
+				planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x81\x38\x06\x00\x00\x90", 12);
 				break;
 			case ZYDIS_REGISTER_RDI:
-				WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x01\x00\x00\x89\x87\x38\x06\x00\x00\x90", 12, &written);
+				planWrite((void*)IP, "\xB8\x00\x01\x00\x00\x89\x87\x38\x06\x00\x00\x90", 12);
 				break;
 #endif
 			default:
-				OutputDebugStringA("DefPolicyPatch: Unknown reg2\n");
+				planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 				break;
 			}
 			return;
@@ -241,17 +357,17 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 		length -= instLength;
 		lastLength = instLength;
 	}
-	OutputDebugStringA("DefPolicyPatch not found\n");
+	planMiss(MISS_CODE_SHAPE, "DefPolicyPatch not found\n");
 }
 
 static int SingleUserPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t target, size_t target2) {
+	planBegin(PATCH_SINGLE_USER);
 	ZyanUSize length = 256;
 	ZydisDecodedInstruction instruction;
 	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
 	auto IP = RVA + base;
 	target += base;
 	target2 += base;
-	SIZE_T written = 0;
 
 	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
 	{
@@ -290,14 +406,14 @@ static int SingleUserPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_
 					operands[0].mem.segment == ZYDIS_REGISTER_DS &&
 					operands[0].mem.disp.value == target2) {
 					// call VerifyVersionInfoW -> pop eax; add esp, 12
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x58\x83\xC4\x0C\x90\x90\x90", instruction.length, &written);
+					planWrite((void*)IP, "\x58\x83\xC4\x0C\x90\x90\x90", instruction.length);
 					return 1;
 				}
 				if (instruction.mnemonic == ZYDIS_MNEMONIC_CMP && instruction.length <= 8 &&
 					operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[0].mem.base == ZYDIS_REGISTER_EBP &&
 					operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operands[1].imm.value.u == 1) {
 					// cmp [ebp+XX], 1 -> nop
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x90\x90\x90\x90\x90\x90\x90\x90", instruction.length, &written);
+					planWrite((void*)IP, "\x90\x90\x90\x90\x90\x90\x90\x90", instruction.length);
 					return 1;
 				}
 #else
@@ -307,7 +423,7 @@ static int SingleUserPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_
 					operands[0].mem.base == ZYDIS_REGISTER_RIP &&
 					operands[0].mem.disp.value + IP + instruction.length == target2) {
 					// call VerifyVersionInfoW -> mov eax, 1
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x01\x00\x00\x00\x90\x90", instruction.length, &written);
+					planWrite((void*)IP, "\xB8\x01\x00\x00\x00\x90\x90", instruction.length);
 					return 1;
 				}
 				if (instruction.mnemonic == ZYDIS_MNEMONIC_CMP &&
@@ -316,7 +432,7 @@ static int SingleUserPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_
 					(operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operands[1].imm.value.u == 1 ||
 						operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER)) {
 					// cmp [rbp/rsp+XX], 1 -> nop
-					WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\x90\x90\x90\x90\x90\x90\x90\x90", instruction.length, &written);
+					planWrite((void*)IP, "\x90\x90\x90\x90\x90\x90\x90\x90", instruction.length);
 					return 1;
 				}
 #endif
@@ -330,12 +446,12 @@ static int SingleUserPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_
 }
 
 static int NonRDPPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t target) {
+	planBegin(PATCH_NON_RDP);
 	ZyanUSize length = 256;
 	ZydisDecodedInstruction instruction;
 	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
 	auto IP = RVA + base;
 	target += base;
-	SIZE_T written = 0;
 
 	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
 	{
@@ -353,7 +469,7 @@ static int NonRDPPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t ta
 			// inc dword ptr [ecx/rcx]
 			// xor eax, eax
 			// nop
-			WriteProcessMemory(GetCurrentProcess(), (void*)(IP - instruction.length), "\xFF\x01\x31\xC0\x90", 5, &written);
+			planWrite((void*)(IP - instruction.length), "\xFF\x01\x31\xC0\x90", 5);
 			return 1;
 		}
 	}
@@ -433,11 +549,11 @@ static size_t PropertyDeviceAddr(ZydisDecoder* decoder, size_t RVA, size_t base,
 }
 
 static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
+	planBegin(PATCH_PROPERTY_DEVICE);
 	ZyanUSize length = 256;
 	ZydisDecodedInstruction instruction;
 	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
 	auto IP = RVA + base;
-	SIZE_T written = 0;
 
 	while (ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)IP, length, &instruction, operands)))
 	{
@@ -458,19 +574,22 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						instruction.mnemonic != ZYDIS_MNEMONIC_AND || operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
 						operands[0].reg.value != reg || instruction.length > 3) break;
 
-					if (readSetting("fDisablePNPRedir", 0) == 1) return;
+					if (readSetting("fDisablePNPRedir", 0) == 1) {
+						planSkip();
+						return;
+					}
 					switch (reg) {
 					case ZYDIS_REGISTER_EAX:
-						WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB8\x00\x00\x00\x00\x90", 3 + instruction.length, &written);
+						planWrite((void*)IP, "\xB8\x00\x00\x00\x00\x90", 3 + instruction.length);
 						break;
 					case ZYDIS_REGISTER_ECX:
-						WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xB9\x00\x00\x00\x00\x90", 3 + instruction.length, &written);
+						planWrite((void*)IP, "\xB9\x00\x00\x00\x00\x90", 3 + instruction.length);
 						break;
 					case ZYDIS_REGISTER_ESI:
-						WriteProcessMemory(GetCurrentProcess(), (void*)IP, "\xBE\x00\x00\x00\x00\x90", 3 + instruction.length, &written);
+						planWrite((void*)IP, "\xBE\x00\x00\x00\x00\x90", 3 + instruction.length);
 						break;
 					default:
-						OutputDebugStringA("PropertyPatch: Unknown reg\n");
+						planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
 					return;
@@ -493,18 +612,18 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 					if (readSetting("UseUniversalPrinterDriverFirst", 3) == 4) buf[1] = 4;
 					switch (reg) {
 					case ZYDIS_REGISTER_EAX:
-						WriteProcessMemory(GetCurrentProcess(), (void*)target, buf, 3 + instruction.length, &written);
+						planWrite((void*)target, buf, 3 + instruction.length);
 						break;
 					case ZYDIS_REGISTER_ECX:
 						buf[0] = (char)0xb9;
-						WriteProcessMemory(GetCurrentProcess(), (void*)target, buf, 3 + instruction.length, &written);
+						planWrite((void*)target, buf, 3 + instruction.length);
 						break;
 					case ZYDIS_REGISTER_ESI:
 						buf[0] = (char)0xbe;
-						WriteProcessMemory(GetCurrentProcess(), (void*)target, buf, 3 + instruction.length, &written);
+						planWrite((void*)target, buf, 3 + instruction.length);
 						break;
 					default:
-						OutputDebugStringA("PropertyPatch: Unknown reg\n");
+						planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
 				}
@@ -512,10 +631,11 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 			break;
 		}
 	}
-	OutputDebugStringA("PropertyPatch not found\n");
+	planMiss(MISS_CODE_SHAPE, "PropertyPatch not found\n");
 }
 
-void patch(HMODULE hMod)
+// The search. It only reads termsrv.dll: changes are queued with planWrite(), misses recorded with planMiss().
+static void findPatches(HMODULE hMod)
 {
 	auto base = (size_t)hMod;
 	auto pDos = (PIMAGE_DOS_HEADER)base;
@@ -523,7 +643,7 @@ void patch(HMODULE hMod)
 	auto text = findSection(pNT, ".text");
 	auto rdata = findSection(pNT, ".rdata");
 	if (!text) {
-		OutputDebugStringA(".text section not found, nothing patched\n");
+		planMissAll(MISS_IMAGE, ".text section not found, nothing patched\n");
 		return;
 	}
 	if (!rdata) rdata = text;
@@ -546,7 +666,7 @@ void patch(HMODULE hMod)
 	auto pImportImage = findImportImage(pImportDescriptor, base, "api-ms-win-crt-string-l1-1-0.dll");
 	if (!pImportImage) pImportImage = findImportImage(pImportDescriptor, base, "msvcrt.dll");
 	if (!pImportImage) {
-		OutputDebugStringA("CRT string import (memset) not found, nothing patched\n");
+		planMissAll(MISS_IMAGE, "CRT string import (memset) not found, nothing patched\n");
 		return;
 	}
 	auto memset_addr = findImportFunction(pImportImage, base, "memset");
@@ -663,7 +783,7 @@ fin:
 	auto FunctionTable = (PRUNTIME_FUNCTION)(base + pExceptionDirectory->VirtualAddress);
 	auto FunctionTableSize = pExceptionDirectory->Size / (DWORD)sizeof(RUNTIME_FUNCTION);
 	if (!FunctionTableSize) {
-		OutputDebugStringA("Exception directory not found, nothing patched\n");
+		planMissAll(MISS_IMAGE, "Exception directory not found, nothing patched\n");
 		return;
 	}
 
@@ -697,6 +817,7 @@ fin:
 	}
 #endif
 
+	planBegin(PATCH_SINGLE_USER);
 	if (memset_addr)
 	{
 		bool patched = false;
@@ -705,29 +826,35 @@ fin:
 		if (IsSingleSessionPerUser_addr && SingleUserPatch(&decoder, IsSingleSessionPerUser_addr, base, memset_addr, VerifyVersion_addr))
 			patched = true;
 		if (!patched)
-			OutputDebugStringA("SingleUserPatch not found\n");
+			planMiss(IsSingleSessionPerUserEnabled_addr || IsSingleSessionPerUser_addr ? MISS_CODE_SHAPE :
+				whyNoFunction(IsSingleSessionPerUserEnabled & IsSingleSessionPerUser), "SingleUserPatch not found\n");
 	}
+	else planMiss(MISS_IMAGE, "memset import not found\n");
 
+	planBegin(PATCH_DEF_POLICY);
 	if (CDefPolicy_Query_addr)
 		DefPolicyPatch(&decoder, CDefPolicy_Query_addr, base);
-	else OutputDebugStringA("CDefPolicy_Query not found\n");
+	else planMiss(whyNoFunction(CDefPolicy_Query), "CDefPolicy_Query not found\n");
 
+	planBegin(PATCH_SL_POLICY);
 	if (!CSLQuery_Initialize_addr) {
-		OutputDebugStringA("CSLQuery_Initialize not found\n");
+		planMiss(whyNoFunction(bRemoteConnAllowed), "CSLQuery_Initialize not found\n");
 		return;
 	}
 
 	IP = base + CSLQuery_Initialize_addr;
 	length = CSLQuery_Initialize_len;
 
+	planBegin(PATCH_LOCAL_ONLY);
 	if (GetInstanceOfTSLicense_addr)
 	{
 		if (IsLicenseTypeLocalOnly_addr)
 			LocalOnlyPatch(&decoder, GetInstanceOfTSLicense_addr, base, IsLicenseTypeLocalOnly_addr);
-		else OutputDebugStringA("IsLicenseTypeLocalOnly not found\n");
+		else planMiss(whyNoFunction(IsLicenseTypeLocalOnly), "IsLicenseTypeLocalOnly not found\n");
 	}
-	else OutputDebugStringA("GetInstanceOfTSLicense not found\n");
+	else planMiss(whyNoFunction(GetInstanceOfTSLicense), "GetInstanceOfTSLicense not found\n");
 
+	planBegin(PATCH_NON_RDP);
 	if (IsAllowNonRDPStack_addr)
 	{
 		if (IsAppServerInstalled_addr) {
@@ -797,26 +924,28 @@ fin2:
 						break;
 				}
 				if (i == FunctionTableSize)
-					OutputDebugStringA("NonRDPPatch not found\n");
+					planMiss(MISS_CODE_SHAPE, "NonRDPPatch not found\n");
 #endif
 			}
 		}
-		else OutputDebugStringA("IsAppServerInstalled not found\n");
+		else planMiss(whyNoFunction(IsAppServerInstalled), "IsAppServerInstalled not found\n");
 	}
-	else OutputDebugStringA("IsAllowNonRDPStack not found\n");
+	else planMiss(whyNoFunction(IsAllowNonRDPStack), "IsAllowNonRDPStack not found\n");
 
+	planBegin(PATCH_PROPERTY_DEVICE);
 	if (GetConnectionProperty_addr)
 	{
 		auto pnpDisabled = pattenMatch(base, rdata, &IS_PNP_DISABLED, sizeof(IS_PNP_DISABLED));
 		if (pnpDisabled != -1) {
 			auto PropertyDevice_addr = PropertyDeviceAddr(&decoder, GetConnectionProperty_addr, base, pnpDisabled);
 			if (PropertyDevice_addr != -1) PropertyDevicePatch(&decoder, PropertyDevice_addr, base);
-			else OutputDebugStringA("PropertyAddr not found\n");
+			else planMiss(MISS_CODE_SHAPE, "PropertyAddr not found\n");
 		}
-		else OutputDebugStringA("IS_PNP_DISABLED not found\n");
+		else planMiss(MISS_NAME_STRING, "IS_PNP_DISABLED not found\n");
 	}
-	else OutputDebugStringA("GetConnectionProperty not found\n");
+	else planMiss(whyNoFunction(GetConnectionProperty), "GetConnectionProperty not found\n");
 
+	planBegin(PATCH_SL_POLICY);
 	auto bFUSEnabled = pattenMatch(base, rdata, AllowMultipleSessions, sizeof(AllowMultipleSessions));
 	auto bAppServerAllowed = pattenMatch(base, rdata, AllowAppServer, sizeof(AllowAppServer));
 	auto bMultimonAllowed = pattenMatch(base, rdata, AllowMultimon, sizeof(AllowMultimon));
@@ -840,7 +969,7 @@ fin2:
 				operands[1].reg.value == ZYDIS_REGISTER_ESI))
 		{
 			found = true;
-			*(DWORD*)(operands[0].mem.disp.value) = 1;
+			planWrite((void*)(operands[0].mem.disp.value), "\x01\x00\x00\x00", 4);
 		}
 		else if (instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
 			operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
@@ -879,7 +1008,7 @@ fin2:
 				operands[1].reg.value == ZYDIS_REGISTER_EAX)
 			{
 				found = true;
-				*(DWORD*)(operands[0].mem.disp.value + IP) = 1;
+				planWrite((void*)(operands[0].mem.disp.value + IP), "\x01\x00\x00\x00", 4);
 			}
 			else if (instruction.mnemonic == ZYDIS_MNEMONIC_LEA &&
 				operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
@@ -921,7 +1050,7 @@ fin2:
 				operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
 			{
 				found = true;
-				*(DWORD*)(operands[0].mem.disp.value + IP) = 1;
+				planWrite((void*)(operands[0].mem.disp.value + IP), "\x01\x00\x00\x00", 4);
 			}
 			else if (instruction.mnemonic == ZYDIS_MNEMONIC_LEA &&
 				operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
@@ -947,6 +1076,19 @@ fin2:
 		}
 	}
 #endif
-	if (bInitialized_addr) *(DWORD*)bInitialized_addr = 1;
-	else OutputDebugStringA("bInitialized not found\n");
+	if (bInitialized_addr) planWrite((void*)bInitialized_addr, "\x01\x00\x00\x00", 4);
+	else planMiss(MISS_CODE_SHAPE, "bInitialized not found\n");
+}
+
+
+void patch(HMODULE hMod)
+{
+	planReset(hMod);
+	findPatches(hMod);
+	applyPlan();
+}
+
+const PatchReport* getPatchReport()
+{
+	return &report;
 }
