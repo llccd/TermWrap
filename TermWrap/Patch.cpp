@@ -131,6 +131,144 @@ constexpr const WCHAR AllowMultipleSessions[] = L"TerminalServices-RemoteConnect
 constexpr const WCHAR AllowAppServer[] = L"TerminalServices-RemoteConnectionManager-AllowAppServerMode";
 constexpr const WCHAR AllowMultimon[] = L"TerminalServices-RemoteConnectionManager-AllowMultimon";
 
+// ---- patches for registers the fixed byte strings below do not cover --------------------------
+// The compiler is free to pick other registers in a new build of termsrv.dll. The fixed strings
+// stay for the combinations seen so far (so known builds are patched exactly as before); these
+// helpers build the same change for any other register and are used where the code used to give
+// up with "Unknown reg".
+
+// mov reg, value for one of the eight classic 32-bit registers, padded with nops to 'room' bytes
+static bool PropertyGeneric(void* addr, ZydisRegister reg, DWORD value, size_t room)
+{
+	BYTE buf[8];
+	if (ZydisRegisterGetClass(reg) != ZYDIS_REGCLASS_GPR32 || ZydisRegisterGetId(reg) >= 8 ||
+		room < 5 || room > sizeof(buf)) return false;
+	buf[0] = (BYTE)(0xB8 + ZydisRegisterGetId(reg));
+	memcpy(buf + 1, &value, 4);
+	memset(buf + 5, 0x90, room - 5);
+	planWrite(addr, buf, room);
+	return true;
+}
+
+#ifdef _WIN64
+// mov r32, imm32
+static size_t encMovR32Imm32(BYTE* p, ZydisRegister r32, DWORD imm)
+{
+	auto id = ZydisRegisterGetId(r32);
+	size_t n = 0;
+	if (id >= 8) p[n++] = 0x41;
+	p[n++] = (BYTE)(0xB8 + (id & 7));
+	memcpy(p + n, &imm, 4);
+	return n + 4;
+}
+
+// ModRM (+SIB) for [base64 + disp32] with 'reg' in the reg field
+static size_t encMemDisp32(BYTE* p, int reg, int base, DWORD disp)
+{
+	size_t n = 0;
+	p[n++] = (BYTE)(0x80 | ((reg & 7) << 3) | (base & 7));
+	if ((base & 7) == 4) p[n++] = 0x24;     // rsp and r12 need a SIB byte
+	memcpy(p + n, &disp, 4);
+	return n + 4;
+}
+
+// mov [base64 + disp32], r32
+static size_t encMovMemR32(BYTE* p, ZydisRegister base64, DWORD disp, ZydisRegister r32)
+{
+	auto b = ZydisRegisterGetId(base64), r = ZydisRegisterGetId(r32);
+	size_t n = 0;
+	BYTE rex = (BYTE)(0x40 | (r >= 8 ? 4 : 0) | (b >= 8 ? 1 : 0));
+	if (rex != 0x40) p[n++] = rex;
+	p[n++] = 0x89;
+	return n + encMemDisp32(p + n, r, b, disp);
+}
+
+// mov dword ptr [base64 + disp32], imm32
+static size_t encMovMemImm32(BYTE* p, ZydisRegister base64, DWORD disp, DWORD imm)
+{
+	auto b = ZydisRegisterGetId(base64);
+	size_t n = 0;
+	if (b >= 8) p[n++] = 0x41;
+	p[n++] = 0xC7;
+	n += encMemDisp32(p + n, 0, b, disp);
+	memcpy(p + n, &imm, 4);
+	return n + 4;
+}
+
+// DefPolicy for any registers.
+//
+// The code compares the connection count at [base+63Ch] with the limit at [base+638h] and
+// branches. The patch stores 100h as the limit and makes the "not equal" outcome permanent.
+//
+//   start, avail   the instructions that may be replaced; the conditional jump follows them
+//   jcc            that jump: jnz becomes jmp, jz is removed
+//   value          the register that holds the limit
+//   startIsLoad    the region begins with "mov value, [base+638h]" (checked here)
+//
+// Preferred: mov value, 100h / mov [base+638h], value, which leaves 'value' as a real load would.
+// If that does not fit and the region starts with the load: mov dword ptr [base+638h], 100h.
+// What was built is decoded again before it is queued.
+static bool DefPolicyGeneric(ZydisDecoder* decoder, size_t start, size_t avail, const ZydisDecodedInstruction* jcc,
+	ZydisRegister base, ZydisRegister value, bool startIsLoad)
+{
+	ZydisDecodedInstruction instruction;
+	ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+
+	if (ZydisRegisterGetClass(base) != ZYDIS_REGCLASS_GPR64 || ZydisRegisterGetClass(value) != ZYDIS_REGCLASS_GPR32 ||
+		ZydisRegisterGetId(base) == ZydisRegisterGetId(value)) return false;
+
+	if (startIsLoad && (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, (void*)start, avail, &instruction, operands)) ||
+		instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+		operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || operands[0].reg.value != value ||
+		operands[1].type != ZYDIS_OPERAND_TYPE_MEMORY || operands[1].mem.base != base ||
+		operands[1].mem.index != ZYDIS_REGISTER_NONE || operands[1].mem.disp.value != 0x638)) return false;
+
+	auto jz = jcc->mnemonic == ZYDIS_MNEMONIC_JZ;
+	if (!jz && jcc->mnemonic != ZYDIS_MNEMONIC_JNZ) return false;
+	if (jcc->length != 2 && jcc->length != 6) return false;
+	// A jz must never be taken, so it is replaced too. A jnz stays, as a jmp.
+	size_t room = avail + (jz ? jcc->length : 0);
+
+	BYTE buf[PLAN_MAX_BYTES];
+	if (room > sizeof(buf)) return false;
+	auto setsValue = true;
+	size_t n = encMovR32Imm32(buf, value, 0x100);
+	n += encMovMemR32(buf + n, base, 0x638, value);
+	if (n > room) {
+		if (!startIsLoad) return false;
+		setsValue = false;
+		n = encMovMemImm32(buf, base, 0x638, 0x100);
+		if (n > room) return false;
+	}
+	memset(buf + n, 0x90, room - n);
+
+	// Decode what was built: it must be exactly the intended instructions, then only nops
+	size_t off = 0;
+	if (setsValue) {
+		if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, buf, room, &instruction, operands)) ||
+			instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+			operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || operands[0].reg.value != value ||
+			operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || operands[1].imm.value.u != 0x100) return false;
+		off = instruction.length;
+	}
+	if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder, buf + off, room - off, &instruction, operands)) ||
+		instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+		operands[0].type != ZYDIS_OPERAND_TYPE_MEMORY || operands[0].mem.base != base ||
+		operands[0].mem.index != ZYDIS_REGISTER_NONE || operands[0].mem.disp.value != 0x638 || operands[0].size != 32) return false;
+	if (setsValue ? (operands[1].type != ZYDIS_OPERAND_TYPE_REGISTER || operands[1].reg.value != value) :
+		(operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || operands[1].imm.value.u != 0x100)) return false;
+	if (off + instruction.length != n) return false;
+
+	planWrite((void*)start, buf, room);
+	if (!jz) {
+		if (jcc->length == 2) planWrite((void*)(start + avail), "\xEB", 1);         // jnz short -> jmp short
+		else planWrite((void*)(start + avail), "\x90\xE9", 2);                       // jnz near -> nop; jmp near
+	}
+	return true;
+}
+#endif
+// ---------------------------------------------------------------------------------------------
+
 static void LocalOnlyPatch(ZydisDecoder* decoder, size_t RVA, size_t base, size_t target) {
 	planBegin(PATCH_LOCAL_ONLY);
 	ZyanUSize length = 256;
@@ -230,26 +368,22 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 
 				if (instruction.mnemonic == ZYDIS_MNEMONIC_JNZ)
 				{
-					if (lastLength == 7) {
-						if (mov_base == ZYDIS_REGISTER_RDI)
-							planWrite((void*)(IP - lastLength), "\xC7\x87\x38\x06\x00\x00\x00\x01\x00\x00\xEB", 11);
-						else
-							planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
-					}
-					else
-						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown _jmp\n");
+					// The fixed string turns a short jnz into a jmp; a near jnz needs the general code
+					if (lastLength == 7 && mov_base == ZYDIS_REGISTER_RDI && instruction.length == 2)
+						planWrite((void*)(IP - lastLength), "\xC7\x87\x38\x06\x00\x00\x00\x01\x00\x00\xEB", 11);
+					else if (!DefPolicyGeneric(decoder, IP - lastLength, lastLength + instLength, &instruction, mov_base, mov_target2, true))
+						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
 					return;
 				}
 				else if (instruction.mnemonic != ZYDIS_MNEMONIC_JZ && instruction.mnemonic != ZYDIS_MNEMONIC_POP)
 					break;
 
-				if (mov_target2 == ZYDIS_REGISTER_EDI) {
-					if (mov_base == ZYDIS_REGISTER_RCX)
-						planWrite((void*)(IP - lastLength), "\xBF\x00\x01\x00\x00\x89\xB9\x38\x06\x00\x00\x90\x90\x90", 14);
-					else
-						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
-				}
-				else
+				// The fixed string replaces a near jz (6 bytes) as well; a short one needs the general code
+				if (mov_target2 == ZYDIS_REGISTER_EDI && mov_base == ZYDIS_REGISTER_RCX &&
+					(instruction.mnemonic == ZYDIS_MNEMONIC_POP || instruction.length == 6))
+					planWrite((void*)(IP - lastLength), "\xBF\x00\x01\x00\x00\x89\xB9\x38\x06\x00\x00\x90\x90\x90", 14);
+				else if (instruction.mnemonic != ZYDIS_MNEMONIC_JZ ||
+					!DefPolicyGeneric(decoder, IP - lastLength, lastLength + instLength, &instruction, mov_base, mov_target2, true))
 					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
 
 				return;
@@ -272,6 +406,14 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 
 			if (instruction.mnemonic == ZYDIS_MNEMONIC_JNZ)
 			{
+#ifdef _WIN64
+				// Registers the fixed strings below do not cover, or a near jnz (they assume a short one)
+				if (reg1 != ZYDIS_REGISTER_EAX || (reg2 != ZYDIS_REGISTER_RCX && reg2 != ZYDIS_REGISTER_RDI) || instruction.length != 2) {
+					if (!DefPolicyGeneric(decoder, IP - lastLength, lastLength + instLength, &instruction, reg2, reg1, true))
+						planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
+					return;
+				}
+#endif
 				IP -= lastLength;
 
 				if (reg1 != ZYDIS_REGISTER_EAX) {
@@ -300,6 +442,16 @@ static void DefPolicyPatch(ZydisDecoder* decoder, size_t RVA, size_t base) {
 			else if (instruction.mnemonic != ZYDIS_MNEMONIC_JZ && instruction.mnemonic != ZYDIS_MNEMONIC_POP)
 				break;
 
+#ifdef _WIN64
+			// Registers the fixed strings below do not cover, or a short jz (they assume a near one).
+			// Here the limit is already in reg1.
+			if (instruction.mnemonic == ZYDIS_MNEMONIC_JZ &&
+				(reg1 != ZYDIS_REGISTER_EAX || (reg2 != ZYDIS_REGISTER_RCX && reg2 != ZYDIS_REGISTER_RDI) || instruction.length != 6)) {
+				if (!DefPolicyGeneric(decoder, IP, instLength, &instruction, reg2, reg1, false))
+					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg1\n");
+				return;
+			}
+#endif
 			if (reg1 == ZYDIS_REGISTER_EDX) {
 				if (operands[0].mem.base != ZYDIS_REGISTER_ECX) {
 					planMiss(MISS_REGISTER, "DefPolicyPatch: Unknown reg2\n");
@@ -589,7 +741,8 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						planWrite((void*)IP, "\xBE\x00\x00\x00\x00\x90", 3 + instruction.length);
 						break;
 					default:
-						planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
+						if (!PropertyGeneric((void*)IP, reg, 0, 3 + instruction.length))
+							planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
 					return;
@@ -623,7 +776,8 @@ static void PropertyDevicePatch(ZydisDecoder* decoder, size_t RVA, size_t base) 
 						planWrite((void*)target, buf, 3 + instruction.length);
 						break;
 					default:
-						planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
+						if (!PropertyGeneric((void*)target, reg, (DWORD)buf[1], 3 + instruction.length))
+							planMiss(MISS_REGISTER, "PropertyPatch: Unknown reg\n");
 						break;
 					}
 				}
