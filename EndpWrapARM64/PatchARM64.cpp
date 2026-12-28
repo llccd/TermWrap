@@ -1,7 +1,16 @@
 #include "../TermWrap/Utils.cpp"
+#include "../TermWrap/WrapReport.h"
 #include "../TermWrapARM64/aarch64_ic.h"
 
 constexpr const WCHAR AllowAudioCapture[] = L"TerminalServices-DeviceRedirection-Licenses-TSAudioCaptureAllowed";
+
+static WrapPatch results[1] = { { "AudioCapture" } };
+
+void logReport(HMODULE target, bool exception)
+{
+	// only problems, and only once per logon session: this dll is in every application that uses audio
+	logWrapReport(target, "rdpendp.dll", "EndpWrap", 20, results, 1, exception, true, "TermWrap.EndpWrap.Reported");
+}
 
 // On ARM64 Windows rdpendp.dll is an ARM64X file. It holds the license check twice: as native
 // ARM64 code, and as ARM64EC code for x64 applications. Both are ARM64 instructions and both
@@ -74,28 +83,28 @@ void patch(HMODULE hMod)
 	auto text = findSection(pNT, ".text");
 	auto rdata = findSection(pNT, ".rdata");
 	if (!text) {
-		OutputDebugStringA(".text section not found, nothing patched\n");
+		wrapMiss(results, ".text section not found, nothing patched\n");
 		return;
 	}
 	if (!rdata) rdata = text;
 
 	auto AudioCaptureAllowed = pattenMatch(base, rdata, AllowAudioCapture, sizeof(AllowAudioCapture));
 	if (AudioCaptureAllowed == -1) {
-		OutputDebugStringA("AllowAudioCapture not found\n");
+		wrapMiss(results, "AllowAudioCapture not found\n");
 		return;
 	}
 
 	DWORD FunctionTableSize = 0;
 	auto FunctionTable = arm64Functions(base, pNT, &FunctionTableSize);
 	if (!FunctionTable) {
-		OutputDebugStringA("ARM64 function table not found, nothing patched\n");
+		wrapMiss(results, "ARM64 function table not found, nothing patched\n");
 		return;
 	}
 
 	// mov w0, #1
 	// ret
 	static const uint32_t allowed[2] = { 0x52800020, 0xD65F03C0 };
-	bool patched = false;
+	bool patched = false, failed = false;
 	size_t start = base + text->VirtualAddress;
 	size_t end = start + (text->SizeOfRawData & ~(size_t)3);
 
@@ -124,7 +133,9 @@ void patch(HMODULE hMod)
 		auto IsAudioCaptureEnabled_addr = (void*)(base + func->BeginAddress);
 		if (!memcmp(IsAudioCaptureEnabled_addr, allowed, sizeof(allowed)) || writeChecked(IsAudioCaptureEnabled_addr, allowed, sizeof(allowed)))
 			patched = true;
+		else failed = true;
 	}
 
-	if (!patched) OutputDebugStringA("AllowAudioCapture patch not found\n");
+	if (patched || failed) wrapWrote(results, !failed);
+	else wrapMiss(results, "AllowAudioCapture patch not found\n");
 }

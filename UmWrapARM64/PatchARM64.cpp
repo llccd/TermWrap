@@ -1,8 +1,16 @@
 #include "../TermWrap/Utils.cpp"
+#include "../TermWrap/WrapReport.h"
 #include "../TermWrapARM64/aarch64_ic.h"
 
 constexpr const WCHAR AllowPnp[] = L"TerminalServices-DeviceRedirection-Licenses-PnpRedirectionAllowed";
 constexpr const WCHAR AllowCamera[] = L"TerminalServices-DeviceRedirection-Licenses-CameraRedirectionAllowed";
+
+static WrapPatch results[2] = { { "PnpRedirection" }, { "CameraRedirection" } };
+
+void logReport(HMODULE target, bool exception)
+{
+	logWrapReport(target, "umrdp.dll", "UmWrap", 10, results, 2, exception, false, NULL);
+}
 
 // umrdp.dll asks the licensing policy whether a kind of redirection is allowed:
 //
@@ -12,7 +20,7 @@ constexpr const WCHAR AllowCamera[] = L"TerminalServices-DeviceRedirection-Licen
 //   cbz  w0, <not allowed>
 //
 // This is the x64 patch's "lea rcx, <name> / call <query>" -> "mov eax, 1".
-static bool allowPolicy(size_t base, PIMAGE_SECTION_HEADER text, size_t name, const char* notFound)
+static void allowPolicy(size_t base, PIMAGE_SECTION_HEADER text, size_t name, WrapPatch* result, const char* notFound)
 {
 	if (name != (size_t)-1) {
 		size_t start = base + text->VirtualAddress;
@@ -32,13 +40,13 @@ static bool allowPolicy(size_t base, PIMAGE_SECTION_HEADER text, size_t name, co
 			for (size_t p = IP + 8; p <= IP + 16 && p + 4 <= end; p += 4)
 				if (is_arm64_bl(*((uint32_t*)p))) {
 					uint32_t allowed = 0x52800020;      // mov w0, #1
-					return writeChecked((void*)p, &allowed, 4);
+					wrapWrote(result, writeChecked((void*)p, &allowed, 4));
+					return;
 				}
 			break;
 		}
 	}
-	OutputDebugStringA(notFound);
-	return false;
+	wrapMiss(result, notFound);
 }
 
 void patch(HMODULE hMod)
@@ -49,11 +57,12 @@ void patch(HMODULE hMod)
 	auto text = findSection(pNT, ".text");
 	auto rdata = findSection(pNT, ".rdata");
 	if (!text) {
-		OutputDebugStringA(".text section not found, nothing patched\n");
+		wrapMiss(results, ".text section not found, nothing patched\n");
+		results[1].detail = results[0].detail;
 		return;
 	}
 	if (!rdata) rdata = text;
 
-	allowPolicy(base, text, pattenMatch(base, rdata, AllowPnp, sizeof(AllowPnp)), "PnpRedirection patch not found\n");
-	allowPolicy(base, text, pattenMatch(base, rdata, AllowCamera, sizeof(AllowCamera)), "CameraRedirection patch not found\n");
+	allowPolicy(base, text, pattenMatch(base, rdata, AllowPnp, sizeof(AllowPnp)), results, "PnpRedirection patch not found\n");
+	allowPolicy(base, text, pattenMatch(base, rdata, AllowCamera, sizeof(AllowCamera)), results + 1, "CameraRedirection patch not found\n");
 }

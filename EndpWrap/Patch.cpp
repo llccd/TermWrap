@@ -1,6 +1,15 @@
 #include "../TermWrap/Utils.cpp"
+#include "../TermWrap/WrapReport.h"
 
 constexpr const WCHAR AllowAudioCapture[] = L"TerminalServices-DeviceRedirection-Licenses-TSAudioCaptureAllowed";
+
+static WrapPatch results[1] = { { "AudioCapture" } };
+
+void logReport(HMODULE target, bool exception)
+{
+	// only problems, and only once per logon session: this dll is in every application that uses audio
+	logWrapReport(target, "rdpendp.dll", "EndpWrap", 20, results, 1, exception, true, "TermWrap.EndpWrap.Reported");
+}
 
 void patch(HMODULE hMod)
 {
@@ -10,13 +19,13 @@ void patch(HMODULE hMod)
 	auto rdata = findSection(pNT, ".rdata");
 	if (!rdata) rdata = findSection(pNT, ".text");
 	if (!rdata) {
-		OutputDebugStringA(".rdata section not found, nothing patched\n");
+		wrapMiss(results, ".rdata section not found, nothing patched\n");
 		return;
 	}
 
 	auto AudioCaptureAllowed = pattenMatch(base, rdata, AllowAudioCapture, sizeof(AllowAudioCapture));
 	if (AudioCaptureAllowed == -1) {
-		OutputDebugStringA("AllowAudioCapture not found\n");
+		wrapMiss(results, "AllowAudioCapture not found\n");
 		return;
 	}
 
@@ -28,7 +37,7 @@ void patch(HMODULE hMod)
 
 	auto text = findSection(pNT, ".text");
 	if (!text) {
-		OutputDebugStringA(".text section not found, nothing patched\n");
+		wrapMiss(results, ".text section not found, nothing patched\n");
 		return;
 	}
 	size_t IP = base + text->VirtualAddress;
@@ -62,7 +71,7 @@ void patch(HMODULE hMod)
 					else goto nxt;
 
 					if (target == AudioCaptureAllowed) {
-						writeChecked((void*)IP, "\xB8\x01\x00\x00\x00\xC3", 6);
+						wrapWrote(results, writeChecked((void*)IP, "\xB8\x01\x00\x00\x00\xC3", 6));
 						min_heap_free(&jmpAddr);
 						range_clear(visited);
 						return;
@@ -102,7 +111,7 @@ fin:
 	auto FunctionTable = (PRUNTIME_FUNCTION)(base + pExceptionDirectory->VirtualAddress);
 	auto FunctionTableSize = pExceptionDirectory->Size / (DWORD)sizeof(RUNTIME_FUNCTION);
 	if (!FunctionTableSize) {
-		OutputDebugStringA("Exception directory not found, nothing patched\n");
+		wrapMiss(results, "Exception directory not found, nothing patched\n");
 		return;
 	}
 
@@ -113,10 +122,10 @@ fin:
 			DWORD64 IsAudioCaptureEnabled_addr = backtrace(base, FunctionTable + i)->BeginAddress;
 			// mov eax, 1
 			// retn
-			writeChecked((void*)(base + IsAudioCaptureEnabled_addr), "\xB8\x01\x00\x00\x00\xC3", 6);
+			wrapWrote(results, writeChecked((void*)(base + IsAudioCaptureEnabled_addr), "\xB8\x01\x00\x00\x00\xC3", 6));
 			return;
 		}
 	}
 #endif
-	OutputDebugStringA("AllowAudioCapture not found\n");
+	wrapMiss(results, "AllowAudioCapture patch not found\n");
 }

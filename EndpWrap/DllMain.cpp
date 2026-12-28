@@ -9,13 +9,27 @@ LPFNGETCLASSOBJECT _DllGetClassObject;
 LPFNCANUNLOADNOW _DllCanUnloadNow;
 
 extern void patch(HMODULE hMod);
+// The event log report (Patch.cpp). It only writes when the patch failed.
+extern void logReport(HMODULE target, bool exception);
+
+static bool patchFault;
+static LONG reported;
+
+// From the first call into the dll, not from DllMain: writing to the event log under the loader
+// lock could deadlock.
+static void reportOnce()
+{
+	if (!InterlockedExchange(&reported, 1)) logReport(hMod, patchFault);
+}
 
 HRESULT GetTSAudioEndpointEnumeratorForSession(_In_ DWORD SessionId, _Out_ IMMDeviceEnumerator** ppEndpointEnumerator)
 {
+	reportOnce();
 	return _GetTSAudioEndpointEnumeratorForSession(SessionId, ppEndpointEnumerator);
 }
 
 HRESULT CALLBACK DllGetClassObject(_In_ REFCLSID rclsid, _In_ REFIID riid, _Outptr_ LPVOID FAR* ppv) {
+	reportOnce();
 	return _DllGetClassObject(rclsid, riid, ppv);
 }
 
@@ -35,6 +49,7 @@ static void safePatch(HMODULE h)
 		patch(h);
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
+		patchFault = true;
 		OutputDebugStringA("Exception while patching rdpendp.dll, patch skipped\n");
 	}
 #else

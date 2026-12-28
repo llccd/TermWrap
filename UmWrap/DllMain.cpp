@@ -9,6 +9,10 @@ SERVICEMAIN _ServiceMain;
 SVCHOSTPUSHSERVICEGLOBALS _SvchostPushServiceGlobals;
 
 extern void patch(HMODULE hMod);
+// The event log report (Patch.cpp)
+extern void logReport(HMODULE target, bool exception);
+
+static bool patchFault;
 
 void SetThreadsState(bool Resume)
 {
@@ -40,6 +44,8 @@ void SetThreadsState(bool Resume)
 
 void WINAPI ServiceMain(DWORD dwArgc, LPTSTR* lpszArgv)
 {
+	// Report here, not in DllMain: writing to the event log under the loader lock could deadlock
+	logReport(hMod, patchFault);
 	_ServiceMain(dwArgc, lpszArgv);
 }
 
@@ -59,6 +65,7 @@ static void safePatch(HMODULE h)
 		patch(h);
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
+		patchFault = true;
 		OutputDebugStringA("Exception while patching umrdp.dll, remaining patches skipped\n");
 	}
 #else
