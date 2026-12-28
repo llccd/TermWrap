@@ -1,0 +1,202 @@
+{
+    "builds":  [
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 26H2",
+                       "Version":  "10.0.26100.10248",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "3C334BE8149000",
+                       "Sha256":  "8B04ACB1B043A5E9AB80660BA32017520D2D82CB3AC936F2BA356A8BADD858CF"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 26H1",
+                       "Version":  "10.0.28000.3779",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "00A2AEBD150000",
+                       "Sha256":  "8617DC01DE205E69F7100DEEF22C2D7889B3330E1E3EFD88175E7A25B7F004E0"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 25H2",
+                       "Version":  "10.0.26100.10248",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "3C334BE8149000",
+                       "Sha256":  "8B04ACB1B043A5E9AB80660BA32017520D2D82CB3AC936F2BA356A8BADD858CF"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 24H2",
+                       "Version":  "10.0.26100.10248",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "3C334BE8149000",
+                       "Sha256":  "8B04ACB1B043A5E9AB80660BA32017520D2D82CB3AC936F2BA356A8BADD858CF"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 23H2",
+                       "Version":  "10.0.22621.6783",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "the index lists 10.0.22621.6630; Microsoft serves 10.0.22621.6783",
+                       "Detail":  "released",
+                       "Key":  "D1A8AB9114f000",
+                       "Sha256":  "F7344AB9BFA487C25841F7546F0EB5FE23D863EF34A5EB432069A3474A76A1D8"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 22H2",
+                       "Version":  "10.0.22621.6060",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "A332A2A114f000",
+                       "Sha256":  "DF44A31CEDC75886B3175F4D85B3D1D1B41C6E872176D759B9AD97ABD5916C7F"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 11 21H2",
+                       "Version":  "10.0.22000.3260",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "9AF6CBA613c000",
+                       "Sha256":  "A8DC95482EA80223C38D895CE588F6B8568EAD0B2C9E7939747265D6C0B415C7"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 10 22H2",
+                       "Version":  "10.0.19041.5678",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "5AF6222D13b000",
+                       "Sha256":  "760222497062272F983306246947EA21B33399664BA2A4A2EB3B45258C1F4F0B"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 10 21H2 (LTSC 2021)",
+                       "Version":  "10.0.19041.7940",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "239B0CCF13d000",
+                       "Sha256":  "A2466AA5C35FEF32A9D918FA906049C12C6854C4FEA432874FACD54090962E52"
+                   },
+                   {
+                       "Channel":  "Released",
+                       "Label":  "Windows 10 1809 (LTSC 2019)",
+                       "Version":  "10.0.17763.9623",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "released",
+                       "Key":  "6D2A5829132000",
+                       "Sha256":  "80AECD0052529FA385B354A0E95406C7A95989E925CA1BA33AA5F5D3507CB01C"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 29728.1002",
+                       "Version":  "10.0.29728.1002",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "Windows 11 Insider Preview 29728.1002 (rs_prerelease) (2)",
+                       "Key":  "D34F60A0163000",
+                       "Sha256":  "94BDFA8C33C44C878BA51F882B5BD68AACDCD8F46733B71B0F46761B83840E3E"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 29716.1013",
+                       "Version":  "10.0.29716.1001",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "Windows 11 Insider Preview Feature Update (29716.1013)",
+                       "Key":  "F78A629C163000",
+                       "Sha256":  "106C62AB468246030EBD240FF6ED662FB26B6C226D85B0726236B6A6E7DA6A1D"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 29712.1000",
+                       "Version":  "10.0.29712.1000",
+                       "Status":  "ok",
+                       "Regions":  13,
+                       "Notes":  "",
+                       "Detail":  "Windows 11 Insider Preview 29712.1000 (rs_prerelease)",
+                       "Key":  "C512AE1B15f000",
+                       "Sha256":  "C7737C70D627F0F8A1A5A7502B980C07B172E98AD04EBF7BC5979F6212861D1C"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 28120.3722",
+                       "Version":  "10.0.28000.7",
+                       "Status":  "error",
+                       "Regions":  0,
+                       "Notes":  "Microsoft\u0027s server does not have this file (often a build\u0027s base file that a later update replaces)",
+                       "Detail":  "Windows 11 Insider Preview Quality Update (28120.3722)",
+                       "Key":  "C3793C4B13c000",
+                       "Sha256":  "F6097D967CBB1B4F416F2A2344F7DE16D08584CE1394CC359A93FFA89B19D169"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 28020.3805",
+                       "Version":  "10.0.28000.7",
+                       "Status":  "error",
+                       "Regions":  0,
+                       "Notes":  "Microsoft\u0027s server does not have this file (often a build\u0027s base file that a later update replaces)",
+                       "Detail":  "Windows 11 Insider Preview Feature Update (28020.3805)",
+                       "Key":  "C3793C4B13c000",
+                       "Sha256":  "F6097D967CBB1B4F416F2A2344F7DE16D08584CE1394CC359A93FFA89B19D169"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 26340.10280",
+                       "Version":  "10.0.26100.6",
+                       "Status":  "error",
+                       "Regions":  0,
+                       "Notes":  "Microsoft\u0027s server does not have this file (often a build\u0027s base file that a later update replaces)",
+                       "Detail":  "Windows 11 Insider Preview Feature Update (26340.10280)",
+                       "Key":  "F2A0F4F112c000",
+                       "Sha256":  "A7EC22E78D9C0A9AFF30EF4535CC7AAEB20E8CE75FF97306813AC6F95E0C4F74"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 26320.10270",
+                       "Version":  "10.0.26100.6",
+                       "Status":  "error",
+                       "Regions":  0,
+                       "Notes":  "Microsoft\u0027s server does not have this file (often a build\u0027s base file that a later update replaces)",
+                       "Detail":  "Windows 11 Insider Preview Feature Update (26320.10270)",
+                       "Key":  "F2A0F4F112c000",
+                       "Sha256":  "A7EC22E78D9C0A9AFF30EF4535CC7AAEB20E8CE75FF97306813AC6F95E0C4F74"
+                   },
+                   {
+                       "Channel":  "Insider",
+                       "Label":  "Insider 26220.9836",
+                       "Version":  "10.0.26100.6",
+                       "Status":  "error",
+                       "Regions":  0,
+                       "Notes":  "Microsoft\u0027s server does not have this file (often a build\u0027s base file that a later update replaces)",
+                       "Detail":  "Windows 11 Insider Preview Feature Update (26220.9836)",
+                       "Key":  "F2A0F4F112c000",
+                       "Sha256":  "A7EC22E78D9C0A9AFF30EF4535CC7AAEB20E8CE75FF97306813AC6F95E0C4F74"
+                   }
+               ]
+}

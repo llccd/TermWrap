@@ -1,0 +1,75 @@
+name: Compatibility check
+
+# Checks the engine's patch search against the newest released and Insider termsrv.dll builds,
+# then updates COMPATIBILITY.md, compatibility.json and the table in README.md.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1,4'   # Mondays and Thursdays, 06:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'TermWrap/**'
+      - 'tools/Compatibility/**'
+      - 'tools/PatchCheck/**'
+      - '.github/workflows/compatibility.yml'
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: compatibility
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build Zydis (x64)
+        shell: cmd
+        run: msbuild zydis\msvc\zydis\Zydis.vcxproj /m /nologo /v:m /p:Configuration="Release MD DLL" /p:Platform=x64
+
+      - name: Check the builds
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\Compatibility\Update-Compatibility.ps1
+
+      - name: Commit the result if it changed
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add COMPATIBILITY.md compatibility.json README.md
+          if git diff --cached --quiet; then
+            echo "No change."
+          else
+            git commit -m "Compatibility: update status"
+            git pull --rebase
+            git push
+          fi
+
+      - name: Open an issue for builds that need attention
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $builds = (Get-Content compatibility.json -Raw | ConvertFrom-Json).builds
+          $bad = @($builds | Where-Object { $_.Status -in 'partial', 'broken' } | Sort-Object Version -Unique)
+          foreach ($b in $bad) {
+            $title = "Patch search $($b.Status) on termsrv.dll $($b.Version)"
+            $existing = gh issue list --state open --search "in:title `"$title`"" --json number --jq 'length'
+            if ([int]$existing -gt 0) { Write-Host "Already open: $title"; continue }
+            $body = "The scheduled compatibility check found a build the engine does not fully handle.`n`n" +
+                    "- Build: $($b.Label) ($($b.Channel))`n- termsrv.dll: $($b.Version)`n- Result: $($b.Status), $($b.Regions) places patched`n- Messages: $($b.Notes)`n" +
+                    "- Download key: ``$($b.Key)`` (https://msdl.microsoft.com/download/symbols/termsrv.dll/$($b.Key)/termsrv.dll)`n- SHA-256: ``$($b.Sha256)```n`n" +
+                    "Run ``tools\PatchCheck`` on this file to see the details."
+            gh issue create --title $title --body $body
+          }
+          if (-not $bad.Count) { Write-Host 'Nothing needs attention.' }
