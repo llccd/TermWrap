@@ -47,9 +47,9 @@ Some release dlls need the [Visual C++ v14 Redistributable](https://learn.micros
 
 UmWrap and EndpWrap are only needed on server and home editions, Professional/Enterprise editions already has the features enabled. The script installs them there by itself; EndpWrap only from a static build.
 
-On Windows Home the script also adds a firewall rule for Remote Desktop (Home has none), and Settings has "Who may sign in over Remote Desktop" (Home has no "Remote Desktop Users" group, so only administrators can sign in until other accounts are allowed there).
+Windows Home has no firewall rule for Remote Desktop, so after an install it works from the computer itself only. The script asks during Install whether other computers should be able to connect, and adds a rule only then; Settings has "Connections from other computers" to switch it later. Settings also has "Who may sign in over Remote Desktop" (Home has no "Remote Desktop Users" group, so only administrators can sign in until other accounts are allowed there).
 
-For scripts: `SetupMenu.cmd -Action Status | Install | Update | CheckUpdate | Uninstall` run without questions. `-Extras All` or `-Extras None` decides about UmWrap and EndpWrap whatever the edition, `-Source <folder>` takes the dlls from that folder.
+For scripts: `SetupMenu.cmd -Action Status | Install | Update | CheckUpdate | Uninstall` run without questions. `-Extras All` or `-Extras None` decides about UmWrap and EndpWrap whatever the edition, `-Source <folder>` takes the dlls from that folder, `-Firewall Open` or `-Firewall Closed` adds or removes the firewall rule on Windows Home (without it nothing changes, and a new install adds none).
 
 ### Update
 
