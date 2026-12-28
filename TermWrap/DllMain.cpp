@@ -60,10 +60,11 @@ void WINAPI SvchostPushServiceGlobals(void* lpGlobalData)
 
 // A fault while searching termsrv.dll must not take TermService (and RDP) down.
 // The search does not write, so after a fault termsrv.dll is simply left unpatched.
-// 64-bit only: the x86 build links msvcrt.dll without the static CRT, so it has no _except_handler4.
+// Not in the default x86 build: it links msvcrt.dll without the static CRT, so it has no
+// _except_handler4. The static build (Static.props) has one and defines TERMWRAP_STATIC_CRT.
 static void safePatch(HMODULE h)
 {
-#ifdef _WIN64
+#if defined(_WIN64) || defined(TERMWRAP_STATIC_CRT)
 	__try {
 		patch(h);
 	}
