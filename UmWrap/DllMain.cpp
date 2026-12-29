@@ -56,11 +56,8 @@ void WINAPI SvchostPushServiceGlobals(void* lpGlobalData)
 
 // A fault while searching umrdp.dll must not take UmRdpService down:
 // log it and carry on with whatever was patched before the fault.
-// Not in the default x86 build: it links msvcrt.dll without the static CRT, so it has no
-// _except_handler4. The static build (Static.props) has one and defines TERMWRAP_STATIC_CRT.
 static void safePatch(HMODULE h)
 {
-#if defined(_WIN64) || defined(TERMWRAP_STATIC_CRT)
 	__try {
 		patch(h);
 	}
@@ -68,9 +65,6 @@ static void safePatch(HMODULE h)
 		patchFault = true;
 		OutputDebugStringA("Exception while patching umrdp.dll, remaining patches skipped\n");
 	}
-#else
-	patch(h);
-#endif
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved)

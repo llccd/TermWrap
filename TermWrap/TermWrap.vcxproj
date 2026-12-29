@@ -50,7 +50,6 @@
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -176,7 +175,7 @@
       <SetChecksum>true</SetChecksum>
       <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
       <AdditionalOptions>/nocoffgrpinfo %(AdditionalOptions)</AdditionalOptions>
-      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+      <ImageHasSafeExceptionHandlers>false</ImageHasSafeExceptionHandlers>
     </Link>
   </ItemDefinitionGroup>
   <Import Project="$(SolutionDir)Static.props" Condition="'$(Configuration)'=='Release' and '$(StaticZydis)'=='true'" />
@@ -186,7 +185,13 @@
     <ClCompile Include="Report.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <CustomBuild Condition="'$(Configuration)'=='Release' and '$(StaticZydis)'!='true'" Include="msvcrt.def">
+    <CustomBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(StaticZydis)'!='true'" Include="msvcrt.def">
+      <Command>lib /nologo /def:%(FullPath) /MACHINE:$(LibrariesArchitecture) /out:$(IntDir)%(Filename).lib</Command>
+      <Outputs>$(IntDir)%(Filename).lib;$(IntDir)%(Filename).exp</Outputs>
+      <Message>
+      </Message>
+    </CustomBuild>
+    <CustomBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32' and '$(StaticZydis)'!='true'" Include="msvcrt32.def">
       <Command>lib /nologo /def:%(FullPath) /MACHINE:$(LibrariesArchitecture) /out:$(IntDir)%(Filename).lib</Command>
       <Outputs>$(IntDir)%(Filename).lib;$(IntDir)%(Filename).exp</Outputs>
       <Message>

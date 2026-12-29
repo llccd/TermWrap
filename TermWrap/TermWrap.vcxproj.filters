@@ -21,6 +21,9 @@
     <ClCompile Include="DllMain.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Report.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="version.rc">
@@ -28,7 +31,10 @@
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <CustomBuild Condition="'$(Configuration)'=='Release'" Include="msvcrt.def">
+    <CustomBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(StaticZydis)'!='true'" Include="msvcrt.def">
+      <Filter>Source Files</Filter>
+    </CustomBuild>
+    <CustomBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32' and '$(StaticZydis)'!='true'" Include="msvcrt32.def">
       <Filter>Source Files</Filter>
     </CustomBuild>
   </ItemGroup>
