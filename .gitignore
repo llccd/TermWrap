@@ -1,5 +1,5 @@
 .vs/
-x64/
+*.vcxproj.user
 [Rr]elease/
 [Dd]ebug/
 *.dll

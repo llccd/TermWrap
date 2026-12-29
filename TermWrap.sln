@@ -25,8 +25,14 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "TermWrapARM64", "TermWrapAR
 	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UmWrapARM64", "UmWrapARM64\UmWrapARM64.vcxproj", "{6B3E0C1A-7D52-4E8B-9A41-2F5C8D1E7A64}"
+	ProjectSection(ProjectDependencies) = postProject
+		{4D4A50DC-13AB-4AE8-9611-DCACE197C710} = {4D4A50DC-13AB-4AE8-9611-DCACE197C710}
+	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "EndpWrapARM64", "EndpWrapARM64\EndpWrapARM64.vcxproj", "{2A9F4C7E-51B3-4D06-8E2A-7C3D9B6F1E58}"
+	ProjectSection(ProjectDependencies) = postProject
+		{4D4A50DC-13AB-4AE8-9611-DCACE197C710} = {4D4A50DC-13AB-4AE8-9611-DCACE197C710}
+	EndProjectSection
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

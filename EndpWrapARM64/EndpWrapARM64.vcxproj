@@ -58,6 +58,14 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
+    <LinkIncremental>false</LinkIncremental>
+    <GenerateManifest>false</GenerateManifest>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64EC'">
+    <LinkIncremental>false</LinkIncremental>
+    <GenerateManifest>false</GenerateManifest>
+  </PropertyGroup>
   <PropertyGroup>
     <TargetName>EndpWrap</TargetName>
   </PropertyGroup>
@@ -83,17 +91,31 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <DebugInformationFormat>None</DebugInformationFormat>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+      <ExceptionHandling>false</ExceptionHandling>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <ModuleDefinitionFile>..\EndpWrap\Export.def</ModuleDefinitionFile>
       <AdditionalOptions>/nocoffgrpinfo %(AdditionalOptions)</AdditionalOptions>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
+      <AdditionalDependencies Condition="'$(Configuration)|$(Platform)'=='Release|ARM64EC'">$(SolutionDir)TermWrapARM64\ARM64\Release\msvcrtarm64.lib;softintrin.lib;arm64rt.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <EntryPointSymbol>DllMain</EntryPointSymbol>
+      <SetChecksum>true</SetChecksum>
+      <AdditionalDependencies Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">$(SolutionDir)TermWrapARM64\ARM64\Release\msvcrtarm64.lib;arm64rt.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\EndpWrap\DllMain.cpp" />
     <ClCompile Include="PatchARM64.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="loadcfg.c" Condition="'$(Configuration)|$(Platform)'=='Release|ARM64EC' and '$(StaticZydis)'!='true'">
+      <Command>cl /nologo /c /O2 /Fo"$(IntDir)loadcfg_native.obj" "%(FullPath)"</Command>
+      <Outputs>$(IntDir)loadcfg_native.obj</Outputs>
+      <Message>Compiling native load config (loadcfg.c)</Message>
+    </CustomBuild>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="..\EndpWrap\version.rc" />

@@ -45,6 +45,8 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
     <TargetName>TermWrap</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+    <GenerateManifest>false</GenerateManifest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <TargetName>TermWrap</TargetName>
@@ -75,11 +77,16 @@
       <DebugInformationFormat>None</DebugInformationFormat>
       <AdditionalIncludeDirectories>
       </AdditionalIncludeDirectories>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+      <ExceptionHandling>false</ExceptionHandling>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <ModuleDefinitionFile>..\TermWrap\export.def</ModuleDefinitionFile>
+      <EntryPointSymbol>DllMain</EntryPointSymbol>
+      <SetChecksum>true</SetChecksum>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
       <AdditionalOptions>/nocoffgrpinfo %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
@@ -87,6 +94,14 @@
     <ClCompile Include="..\TermWrap\DllMain.cpp" />
     <ClCompile Include="PatchARM64.cpp" />
     <ClCompile Include="..\TermWrap\Report.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Condition="'$(Configuration)|$(Platform)'=='Release|ARM64' and '$(StaticZydis)'!='true'" Include="msvcrtarm64.def">
+      <Command>lib /nologo /def:%(FullPath) /defArm64Native:%(FullPath) /MACHINE:ARM64X /out:$(IntDir)%(Filename).lib</Command>
+      <Outputs>$(IntDir)%(Filename).lib;$(IntDir)%(Filename).exp</Outputs>
+      <Message>
+      </Message>
+    </CustomBuild>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="..\TermWrap\version.rc" />
